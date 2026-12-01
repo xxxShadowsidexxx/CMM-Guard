@@ -1,25 +1,38 @@
-# P2P Connectivity — first experiment
+# First experiment — direct UDP NAT traversal (no TURN)
 
-## Objective
-Verify whether two Windows PCs on different networks, including a Master behind CGNAT, can communicate over a direct encrypted WebRTC Data Channel without TURN.
+This first test deliberately uses only built-in .NET APIs, not SIPSorcery yet. It isolates the most important question: can a UDP datagram travel directly between two computers behind NAT/CGNAT? WebRTC Data Channel, ICE connectivity checks and secure room signaling are separate later milestones.
 
-## Proposed technology
-C#/.NET 10 console app + SIPSorcery, ICE/STUN, manually exchanged signaling (SDP and candidates) using private Discord chat. The signaling method is only for the experiment.
+## Start
 
-## Test sequence
-1. Both PCs install the .NET 10 SDK and launch the prototype.
-2. Master creates the offer; Client responds with an answer. Copy signaling blobs only through a private channel.
-3. Exchange ICE candidates as required, run ICE checks and establish data channel.
-4. Send ping and pong both ways; record RTT and ICE state.
-5. Confirm whether the selected path is truly direct (TURN absent).
-6. Repeat on separate ISP networks and using a mobile hotspot.
-7. Test disconnect/reconnect independently; do not let the prototype touch the system's adapters.
+Both Windows PCs need the .NET 10 SDK.
 
-## Pass criteria
-- P2P connection established between separate networks without manually opening inbound ports.
-- Data Channel can send/receive in both directions.
-- Reliable logs, errors, timeouts and repeatable observations.
-- No admin rights or changes to antivirus configuration.
+```powershell
+dotnet run --project src/CMMGuard.P2P.Test
+```
 
-## Known limitations
-STUN alone cannot traverse all NAT combinations, especially some CGNATs; protocol discovery and a manual signaling exchange do not guarantee connectivity. Some candidate data reveals local and/or external network addresses. External STUN is a dependency but not our own server.
+1. On both computers run the program.
+2. Each prints its STUN-derived PUBLIC IPv4:port. Exchange these **privately** via Discord or another messenger.
+3. On each PC enter the OTHER PC's public IPv4:port.
+4. Type the same strong shared secret on both computers (minimum 12 characters). The secret is never transmitted.
+5. The program sends authenticated UDP PING packets once per second for 90 seconds and responds to valid PINGs with PONGs.
+6. If it prints PONG RTT, direct two-way traffic worked for this pair of NAT mappings.
+
+The program talks to a public STUN server (`stun.l.google.com:19302`) to determine its mapped UDP endpoint. That third-party service is **not** our own game server. No third-party relay is used.
+
+## Interpretation
+
+- **PONG RTT received:** Direct UDP communication is possible in the tested network conditions.
+- **No response:** Could be CGNAT filtering, symmetric NAT mapping, firewall, wrong endpoint, secret mismatch, mapping expiration, or another issue. This does **not** prove WebRTC could never work.
+- **STUN timeout:** STUN may be inaccessible from that network.
+
+## Security / limits
+
+- No elevated rights. The program never changes adapters or game processes.
+- Packets are HMAC-authenticated but **not encrypted**; only random identifiers are exchanged.
+- No arbitrary remote commands and no installation/service components.
+- Keep endpoints private: they expose public IP and port.
+- The prototype is diagnostic, not production networking. No room password/room codes yet.
+- Some CGNATs need TURN relay, and STUN results are destination dependent.
+
+## Next milestone
+If direct UDP works, implement proper encrypted WebRTC Data Channels using SIPSorcery plus a repeatable, testable signaling path. Preserve manual exchange for a zero-server fallback.

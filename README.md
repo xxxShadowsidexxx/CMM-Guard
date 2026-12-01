@@ -1,10 +1,20 @@
 # CMM Guard
 
-C# Windows project (experimental). This repository starts with a **P2P connectivity spike**. No game-process management or network-adapter changes are implemented.
+C# Windows project (experimental). **Currently a P2P NAT-connectivity spike.** No game-process management or network-adapter changes are implemented.
 
-## First milestone
-Determine whether two machines on different networks (including CGNAT) can form a direct WebRTC Data Channel, with manual signaling over a private chat, no custom server and no TURN.
+## First test
 
-See [requirements](docs/REQUIREMENTS.md) and [test plan](docs/P2P-TEST.md).
+On **two PCs in separate networks**, install .NET 10 SDK and run:
 
-**Limitations:** STUN-only connectivity is not guaranteed. SDP/candidates can reveal IP information; exchange privately. No guarantee about GTA save behavior.
+```powershell
+dotnet run --project src/CMMGuard.P2P.Test
+```
+
+Each computer will print its public UDP endpoint obtained via STUN. Exchange endpoints privately, enter the same shared secret, and check if authenticated PING/PONG packets get through.
+
+Full instructions: [P2P test plan](docs/P2P-TEST.md).
+Agreed scope: [requirements](docs/REQUIREMENTS.md).
+
+## Current limitations
+
+This tests **direct UDP reachability**, not WebRTC or the final CMM Guard protocol. A failed test under CGNAT is expected for some NAT types and does not settle all possibilities. The eventual app needs TLS/DTLS and authenticated room management. It does not guarantee preserving GTA Online challenge progress.
