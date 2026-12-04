@@ -1,0 +1,276 @@
+using CMMGuard.Core;
+
+namespace CMMGuard.Tests;
+
+public sealed class GuardTests
+{
+    private static readonly string ImagePath = Path.GetFullPath("GTA5.exe");
+
+    [Fact]
+    public void RoutingIncludesDualStackAndSplitDefaultButIgnoresOthers()
+    {
+        var fixture = new Fixture();
+        fixture.Network.Routes.AddRange([
+            new(1, "::/0"), new(2, "128.0.0.0/1"), new(3, "::/0"), new(4, "10.0.0.0/8")
+        ]);
+        Assert.Equal([fixture.Primary, fixture.Secondary], fixture.Network.Snapshot().Candidates().Select(a => a.Id));
+    }
+
+    [Fact]
+    public void UnmappedRouteFailsClosed()
+    {
+        var fixture = new Fixture();
+        fixture.Network.Routes.Add(new(73, "::/0"));
+        Assert.Throws<InvalidOperationException>(() => fixture.Network.Snapshot().Candidates());
+    }
+
+    [Fact]
+    public async Task PersistsBeforeDisableAndClosesOnlyAfterBothAdaptersAreVerified()
+    {
+        var fixture = new Fixture();
+        await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
+        Assert.Equal(["save:Planned,Planned", "save:Attempting,Planned", "disable:1", "save:Disabled,Planned",
+            "save:Disabled,Attempting", "disable:2", "save:Disabled,Disabled", "close"], fixture.Events);
+        Assert.Equal([Status.Disconnecting, Status.Disconnecting, Status.Disconnecting, Status.ClosingGta, Status.Offline],
+            fixture.Reports.Select(report => report.Status));
+    }
+
+    [Fact]
+    public async Task ChangedOrUnreviewedRoutesHaveNoSideEffects()
+    {
+        var fixture = new Fixture();
+        await fixture.Guard.DisconnectAsync([fixture.Primary], ImagePath);
+        Assert.Empty(fixture.Events);
+        Assert.Equal(Status.AttentionRequired, fixture.Reports.Last().Status);
+    }
+
+    [Fact]
+    public async Task ActiveFallbackAppearingAfterDisablePreventsGameClosure()
+    {
+        var fixture = new Fixture();
+        fixture.Network.OnChange = (id, enable) =>
+        {
+            if (id == fixture.Secondary && !enable)
+                fixture.Network.Routes.Add(new(4, "::/0"));
+        };
+        await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
+        Assert.DoesNotContain("close", fixture.Events);
+        Assert.Equal(Status.AttentionRequired, fixture.Reports.Last().Status);
+    }
+
+    [Fact]
+    public async Task PartialFailureRestoresOnlyConfirmedChangesAcrossRestart()
+    {
+        var fixture = new Fixture();
+        fixture.Network.OnChange = (id, enable) =>
+        {
+            if (id == fixture.Secondary && !enable)
+                throw new UnauthorizedAccessException("Adapter permission denied");
+        };
+        await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
+        Assert.DoesNotContain("close", fixture.Events);
+        Assert.Equal(Status.AttentionRequired, fixture.Reports.Last().Status);
+        await fixture.NewGuard().RestoreAsync(new HashSet<Guid>());
+        Assert.Contains("enable:1", fixture.Events);
+        Assert.DoesNotContain("enable:2", fixture.Events);
+        Assert.DoesNotContain("enable:3", fixture.Events);
+        Assert.Null(fixture.Store.Value);
+    }
+
+    [Fact]
+    public async Task UncertainDisableRequiresExplicitRecoveryApproval()
+    {
+        var fixture = new Fixture();
+        fixture.Network.OnChange = (id, enable) =>
+        {
+            if (id == fixture.Primary && !enable)
+            {
+                fixture.Network.Change(id, false);
+                throw new TimeoutException("Confirmation timed out");
+            }
+        };
+        await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
+        Assert.DoesNotContain("close", fixture.Events);
+        var restarted = fixture.NewGuard();
+        await restarted.RestoreAsync(new HashSet<Guid>());
+        Assert.DoesNotContain("enable:1", fixture.Events);
+        Assert.NotNull(fixture.Store.Value);
+        await restarted.RestoreAsync(new HashSet<Guid> { fixture.Primary });
+        Assert.Contains("enable:1", fixture.Events);
+        Assert.DoesNotContain("enable:2", fixture.Events);
+        Assert.Null(fixture.Store.Value);
+    }
+
+    [Fact]
+    public async Task RepeatedTriggerDoesNotStartConcurrentOrUnrestoredOperation()
+    {
+        var fixture = new Fixture();
+        using var blocking = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Network.OnChange = (id, enable) =>
+        {
+            if (id == fixture.Primary && !enable)
+            {
+                entered.SetResult();
+                Assert.True(blocking.Wait(TimeSpan.FromSeconds(10)));
+            }
+        };
+        Guid[] selected = [fixture.Primary, fixture.Secondary];
+        var first = fixture.Guard.DisconnectAsync(selected, ImagePath);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await fixture.Guard.DisconnectAsync(selected, ImagePath).WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            blocking.Set();
+            await first;
+        }
+        await fixture.Guard.DisconnectAsync(selected, ImagePath);
+        Assert.Single(fixture.Events, item => item == "close");
+    }
+
+    [Theory]
+    [InlineData(false, Status.Offline)]
+    [InlineData(true, Status.AttentionRequired)]
+    public async Task MissingOrDeniedGameLeavesNetworkRecoverable(bool denied, Status final)
+    {
+        var fixture = new Fixture();
+        fixture.Game.Result = GameResult.Missing;
+        fixture.Game.Denied = denied;
+        await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
+        Assert.Equal(final, fixture.Reports.Last().Status);
+        Assert.NotNull(fixture.Store.Value);
+        Assert.Single(fixture.Events, item => item == "close");
+    }
+
+    [Fact]
+    public async Task RestoreFailurePreservesUnresolvedAdapterAndAllowsRetry()
+    {
+        var fixture = new Fixture();
+        await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
+        fixture.Network.OnChange = (id, enable) =>
+        {
+            if (id == fixture.Secondary && enable)
+                throw new UnauthorizedAccessException("Access denied");
+        };
+        await fixture.Guard.RestoreAsync(new HashSet<Guid>());
+        Assert.Equal([Step.Restored, Step.Disabled], fixture.Store.Value!.Entries.Select(e => e.Step));
+        fixture.Network.OnChange = null;
+        await fixture.Guard.RestoreAsync(new HashSet<Guid>());
+        Assert.Single(fixture.Events, item => item == "enable:1");
+        Assert.Null(fixture.Store.Value);
+    }
+
+    [Fact]
+    public async Task FailedJournalWritePreventsAdapterMutationAndGameClosure()
+    {
+        var fixture = new Fixture();
+        fixture.Store.FailWrite = true;
+        await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
+        Assert.Empty(fixture.Events);
+        Assert.Equal(Status.AttentionRequired, fixture.Reports.Last().Status);
+    }
+
+    [Fact]
+    public void FileJournalRoundTripsReplacementAndRejectsCorruptData()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "restore.json");
+            var store = new FileJournal(path);
+            Assert.Null(store.Load());
+            var entry = new Entry(Guid.NewGuid(), "Adapter", true, Step.Attempting);
+            var journal = new Journal(Guid.NewGuid(), DateTimeOffset.UtcNow, [entry]);
+            store.Save(journal);
+            Assert.Equal(entry, Assert.Single(store.Load()!.Entries));
+            store.Save(journal with { Entries = [entry with { Step = Step.Disabled }] });
+            Assert.Equal(Step.Disabled, Assert.Single(store.Load()!.Entries).Step);
+            File.WriteAllText(path, "{broken");
+            Assert.Throws<InvalidDataException>(() => store.Load());
+            store.Delete();
+            Assert.Null(store.Load());
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private sealed class Fixture
+    {
+        public Guid Primary { get; } = Guid.NewGuid();
+        public Guid Secondary { get; } = Guid.NewGuid();
+        public List<string> Events { get; } = [];
+        public List<Report> Reports { get; } = [];
+        public FakeNetwork Network { get; }
+        public FakeGame Game { get; }
+        public MemoryJournal Store { get; }
+        public Guard Guard { get; }
+
+        public Fixture()
+        {
+            Network = new FakeNetwork(Events, [
+                new(Primary, 1, "Ethernet", true), new(Secondary, 2, "VPN", true),
+                new(Guid.NewGuid(), 3, "Already disabled", false), new(Guid.NewGuid(), 4, "Local only", true)]);
+            Game = new(Events);
+            Store = new(Events);
+            Guard = NewGuard();
+        }
+
+        public Guard NewGuard() => new(Network, Game, Store, Reports.Add);
+    }
+
+    private sealed class FakeNetwork(List<string> events, Adapter[] adapters) : INetwork
+    {
+        public Action<Guid, bool>? OnChange { get; set; }
+        public List<Route> Routes { get; } = [new(1, "0.0.0.0/0"), new(2, "::/0")];
+        public NetworkSnapshot Snapshot() => new(adapters.ToArray(), Routes.ToArray());
+        public Adapter Read(Guid id) => adapters.Single(a => a.Id == id);
+        public void Change(Guid id, bool enabled)
+        {
+            var index = Array.FindIndex(adapters, a => a.Id == id);
+            adapters[index] = adapters[index] with { Enabled = enabled };
+        }
+
+        public void SetEnabled(Guid id, bool enabled)
+        {
+            events.Add($"{(enabled ? "enable" : "disable")}:{Read(id).Index}");
+            OnChange?.Invoke(id, enabled);
+            Change(id, enabled);
+        }
+    }
+
+    private sealed class FakeGame(List<string> events) : IGame
+    {
+        public GameResult Result { get; set; } = GameResult.Closed;
+        public bool Denied { get; set; }
+
+        public GameResult Close(string imagePath)
+        {
+            events.Add("close");
+            if (Denied)
+                throw new UnauthorizedAccessException("Game permission denied");
+            return Result;
+        }
+    }
+
+    private sealed class MemoryJournal(List<string> events) : IJournal
+    {
+        public Journal? Value { get; private set; }
+        public bool FailWrite { get; set; }
+
+        public Journal? Load() => Value is null ? null : Value with { Entries = Value.Entries.ToArray() };
+        public void Save(Journal value)
+        {
+            if (FailWrite)
+                throw new IOException("Disk full");
+            events.Add("save:" + string.Join(',', value.Entries.Select(e => e.Step)));
+            Value = value with { Entries = value.Entries.ToArray() };
+        }
+
+        public void Delete() => Value = null;
+    }
+}

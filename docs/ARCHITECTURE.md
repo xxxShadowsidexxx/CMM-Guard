@@ -1,0 +1,32 @@
+# Architecture
+
+`CMMGuard.Core` owns adapter selection, transaction sequencing, and the recovery journal through testable interfaces. `CMMGuard.Windows` is a WPF application with a view model and Windows-specific adapters. The window handles dialogs and `WM_HOTKEY`; the core runs network and termination operations on a worker thread. An exclusive file handle allows one instance per machine and a transaction gate serializes operations within that instance.
+
+## Windows routing policy
+
+The Windows layer reads `MSFT_NetRoute` in the local `root\StandardCimv2` namespace and maps interface indices to `MSFT_NetAdapter` administrative state and stable interface GUIDs. Every administratively enabled interface for IPv4/IPv6 default routes and their /1 halves is a candidate. This includes failover routes, virtual interfaces and VPNs when those routes use them. Local-only routes and administratively disabled interfaces are excluded. The candidate must map unambiguously, and changing the candidates after review aborts the operation. With multiple candidates, the user must explicitly review and select each one. The app cannot interpret one selected route as disconnected while another matching route is active.
+
+The app changes administrative state by invoking the local `Win32_NetworkAdapter` Enable/Disable methods on the exact GUID and reading back the corresponding `MSFT_NetAdapter` state. When the legacy provider cannot represent a virtual or VPN adapter, the operation fails closed. After all changes it re-reads both the recorded adapter states and the routing table before looking for GTA. There is no live Internet probe. Specific host routes, unusual VPN policies, new connections after the final check, and future changes by Windows or other software are outside this default-route verification.
+
+## Transaction
+
+```mermaid
+stateDiagram-v2
+    Ready --> Disconnecting
+    Disconnecting --> Closing_GTA: Adapter states and route check pass
+    Disconnecting --> Attention_Required: Route, WMI or journal error
+    Closing_GTA --> Offline: Process exited or absent
+    Closing_GTA --> Attention_Required: Process access or identity error
+    Offline --> Restoring
+    Attention_Required --> Restoring: Journal present
+    Restoring --> Ready: Journal resolved
+    Restoring --> Attention_Required: Recovery still pending
+```
+
+Before mutation, the app writes a journal with transaction ID, UTC timestamp, stable adapter IDs, prior state and per-adapter step. Each write flushes a same-directory temporary file and atomically replaces the visible journal. The app records `Attempting` before issuing the Windows call and `Disabled` only after verifying its outcome. As with other filesystem journals, a failing disk or abrupt power loss can require manual recovery.
+
+A crash between request and confirmation leaves the affected adapter uncertain. Recovery restores confirmed disables in reverse order. For an uncertain adapter, Windows is checked first. If it is disabled, explicit user approval is required before enabling it. An adapter already enabled is reconciled without a write to Windows. `Planned` and `Restored` entries are skipped; the journal is removed only after reconciliation. No recovery request requires Internet access. The app never auto-restores after closing the game.
+
+Process lookup checks for exactly one GTA5 process. The Windows layer opens a process handle, queries its image path, compares the full path and exact filename against the user's choice, and uses the same handle to terminate and wait up to five seconds for exit. Missing process, multiple matches, mismatched image and access denied have distinct outcomes.
+
+WMI enumeration and adapter verification have deadlines. A synchronous Windows provider call cannot safely be abandoned while it might still mutate an adapter. The UI remains responsive and shows a wait message, but operations remain locked until that call returns. An over-deadline mutation is treated as uncertain and cannot lead to game termination.

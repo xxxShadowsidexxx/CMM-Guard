@@ -1,10 +1,41 @@
 # CMM Guard
 
-**Current direction (December 2026): local-only Windows app.** Each player independently presses their own configured hotkey to disable their computer's Internet-facing adapter(s), terminate GTA5.exe, and later restore connectivity with **Enable Network**.
+CMM Guard is a local Windows 10/11 tool. Once armed, it disables the network adapters you reviewed, verifies the resulting default-route state, and then force-closes the GTA5.exe you configured if it is running. Use **Enable Network** to restore the adapters from the local recovery journal. The tool works offline and needs no account or service.
 
-The implementation has not yet been built. This repository now contains an explicit [Codex implementation task](docs/CODEX_TASK.md) and [approved requirements](docs/REQUIREMENTS.md).
+Disabling an adapter can interrupt VPNs and other applications. GTA Online challenge progress preservation is unverified. The old P2P experiment remains on the historical `feature/p2p-spike` branch.
 
-## Start implementation
-Open this repo in Codex and ask it to follow `docs/CODEX_TASK.md`. This specification replaces the earlier P2P-room idea; the earlier proof-of-concept is preserved in the separate experimental branch `feature/p2p-spike` and its draft PR.
+## Build and run
 
-This tool may interrupt other network activity and **does not guarantee** GTA Online challenge progress preservation.
+Install the .NET 10 SDK on a supported Windows 10/11 system. Use a Windows account that can approve elevation.
+
+```powershell
+dotnet restore CMMGuard.slnx
+dotnet build CMMGuard.slnx -c Release --no-restore
+dotnet test CMMGuard.slnx -c Release --no-build
+Start-Process .\src\CMMGuard.Windows\bin\Release\net10.0-windows\CMMGuard.Windows.exe
+```
+
+Windows presents a UAC prompt because the application changes adapter state. Only approve it when launching a build you trust.
+
+1. Browse to the installed `GTA5.exe`.
+2. Save an available hotkey. The default is **Ctrl+Alt+F10**. If Windows rejects the combination, choose another.
+3. Refresh the adapters if your network changed. Review the list and explicitly select each candidate when several appear. Select **Arm**, then press the hotkey or click **CMM Save Quick Button**. Each arm allows one attempt.
+4. Use **Enable Network** after the operation or on the next launch. If the journal shows an uncertain disable, confirm the adapter's current administrative state before approving its recovery.
+
+## Manual recovery
+
+If the application is unavailable, open **Run** with Win+R, enter `ncpa.cpl`, and choose **Enable** on the affected adapter. You can also use an elevated PowerShell. Identify the adapter by its GUID in `%ProgramData%\CMMGuard\restore.json` before using its exact name.
+
+```powershell
+Get-NetAdapter -IncludeHidden | Format-Table Name, InterfaceDescription, InterfaceGuid, Status
+$recordedGuid = [guid](Read-Host 'Enter the affected adapter GUID from the journal')
+$adapter = @(Get-NetAdapter -IncludeHidden | Where-Object InterfaceGuid -eq $recordedGuid)
+if ($adapter.Count -ne 1) { throw 'Expected exactly one adapter for the recorded GUID.' }
+$adapter | Enable-NetAdapter -Confirm
+```
+
+Repeat only for adapters you confirmed CMM Guard disabled. Journal entries with `Step` 2 are confirmed disables. Step 1 is uncertain and requires your judgment. Steps 0 and 3 need no action. Restart CMM Guard and select **Enable Network** to reconcile the journal if it is readable. If a journal is corrupt, keep a copy for diagnosis and move it out of the CMMGuard folder only after completing manual recovery. The folder and `operations.jsonl` require administrator access.
+
+If the WMI provider is slow, keep the application open until it reports the outcome. If an adapter is missing, reconnect it before retrying. If GTA access or image verification fails, the network journal remains available for recovery.
+
+See [architecture](docs/ARCHITECTURE.md), [security and release guidance](docs/SECURITY.md), and the [Windows test checklist](docs/TESTING.md).

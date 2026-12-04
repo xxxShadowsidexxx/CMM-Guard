@@ -1,0 +1,22 @@
+name: Windows build and tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore CMMGuard.slnx
+      - run: dotnet build CMMGuard.slnx --configuration Release --no-restore
+      - run: dotnet test CMMGuard.slnx --configuration Release --no-build

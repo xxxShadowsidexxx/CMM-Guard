@@ -1,0 +1,69 @@
+<Window x:Class="CMMGuard.Windows.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="CMM Guard" Width="760" Height="740" MinWidth="560" MinHeight="460"
+        Loaded="Initialize" Closing="ConfirmClose">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="12,7" />
+      <Setter Property="Margin" Value="0,4,8,4" />
+    </Style>
+    <Style TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+  </Window.Resources>
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="24">
+      <TextBlock Text="CMM Guard" FontSize="26" FontWeight="SemiBold" />
+      <TextBlock Text="{Binding Status}" FontSize="18" Margin="0,8,0,2" />
+      <TextBlock Text="{Binding Detail}" AutomationProperties.LiveSetting="Polite" />
+      <TextBlock Text="{Binding NetworkStatus}" Margin="0,8,0,0" />
+      <TextBlock Text="{Binding GameStatus}" />
+      <Button x:Name="RestoreButton" Content="_ENABLE NETWORK" Click="Restore"
+              Foreground="White" Background="#14634B" FontSize="20" FontWeight="Bold"
+              IsEnabled="{Binding CanRestore}" Margin="0,16,0,6" />
+      <ItemsControl ItemsSource="{Binding Uncertain}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
+            <CheckBox IsChecked="{Binding Selected}" Content="{Binding Label}" Margin="0,2" />
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+      <Button Content="Windows _recovery instructions" Click="ManualRecovery" HorizontalAlignment="Left" />
+      <StackPanel IsEnabled="{Binding CanConfigure}">
+        <TextBlock Text="Installed GTA5.exe" FontWeight="SemiBold" Margin="0,12,0,0" />
+        <DockPanel>
+          <Button DockPanel.Dock="Right" Content="_Browse…" Click="Browse" Margin="8,4,0,4" />
+          <TextBox Text="{Binding GamePath, Mode=OneWay}" IsReadOnly="True" VerticalContentAlignment="Center" />
+        </DockPanel>
+        <TextBlock Text="Global hotkey" FontWeight="SemiBold" Margin="0,12,0,0" />
+        <WrapPanel VerticalAlignment="Center">
+          <CheckBox x:Name="Ctrl" Content="Ctrl" Margin="0,8,12,0" />
+          <CheckBox x:Name="Alt" Content="Alt" Margin="0,8,12,0" />
+          <CheckBox x:Name="Shift" Content="Shift" Margin="0,8,12,0" />
+          <ComboBox x:Name="Keys" Width="84" Margin="0,4,12,4" AutomationProperties.Name="Hotkey key" />
+          <Button Content="_Save hotkey" Click="SaveHotkey" />
+          <TextBlock Text="{Binding Hotkey}" VerticalAlignment="Center" />
+        </WrapPanel>
+        <DockPanel Margin="0,12,0,0">
+          <Button DockPanel.Dock="Right" Content="_Refresh adapters" Click="Refresh" Margin="8,0,0,0" />
+          <TextBlock Text="Review and select all listed routing adapters" FontWeight="SemiBold"
+                     VerticalAlignment="Center" />
+        </DockPanel>
+        <ItemsControl ItemsSource="{Binding Choices}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <CheckBox IsChecked="{Binding Selected}" Content="{Binding Label}" Margin="0,4" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+      <TextBlock Margin="0,14,0,2"
+                 Text="Arming allows the shortcut to disable the selected adapters and force-close GTA5.exe. Other online apps may disconnect. GTA Online progress preservation is unverified." />
+      <WrapPanel>
+        <Button Content="{Binding ArmLabel}" IsEnabled="{Binding CanArm}" Click="ToggleArm" />
+        <Button Content="CMM Save _Quick Button" IsEnabled="{Binding CanTrigger}" Click="QuickTrigger" />
+      </WrapPanel>
+    </StackPanel>
+  </ScrollViewer>
+</Window>
