@@ -32,6 +32,10 @@ public partial class MainWindow : Window
     private GlobalHotkey? hotkey;
     private RawKeyboard? rawKeyboard;
     private long? lastActivation;
+    // A user-started, time-limited check that only reports which input path delivers the hotkey.
+    private readonly DispatcherTimer hotkeyTest = new() { Interval = TimeSpan.FromSeconds(60) };
+    private int testHotkeyHits;
+    private int testRawHits;
     private Settings settings = Settings.Default;
     private bool registered;
     private bool monitoring;
@@ -45,6 +49,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         DataContext = model;
         timer.Tick += async (_, _) => await CheckGame();
+        hotkeyTest.Tick += (_, _) => EndHotkeyTest("finished after 60 seconds");
         networkSettle.Tick += async (_, _) =>
         {
             networkSettle.Stop();
@@ -129,15 +134,22 @@ public partial class MainWindow : Window
                 $"Global hotkey received. Armed={model.Armed}; registered={registered}; busy={model.Busy}.");
             if (hotkey?.Matches(lparam) != true)
                 log.Record(Severity.Warn, "Hotkey", "TriggerIgnored", "The received chord does not match the active registration.");
+            else if (model.HotkeyTesting)
+                TestHit(raw: false);
             else
                 Activate("Global hotkey");
         }
         else if (message == RawKeyboard.Message && rawKeyboard?.Matches(lparam) == true)
         {
             // Not handled: WPF passes WM_INPUT on to DefWindowProc, which releases the raw input data.
-            log.Record(Severity.Info, "Hotkey", "RawInputMatched",
-                "Configured chord seen through the background Raw Input fallback (works while GTA has focus).");
-            Activate("Raw Input hotkey");
+            if (model.HotkeyTesting)
+                TestHit(raw: true);
+            else
+            {
+                log.Record(Severity.Info, "Hotkey", "RawInputMatched",
+                    "Configured chord seen through the background Raw Input fallback (works while GTA has focus).");
+                Activate("Raw Input hotkey");
+            }
         }
         return 0;
     }
@@ -156,12 +168,12 @@ public partial class MainWindow : Window
             _ = Trigger(source);
     }
 
-    /// <summary>The Raw Input fallback runs only while armed.</summary>
+    /// <summary>The Raw Input fallback runs only while armed or during a user-started hotkey test.</summary>
     private void SyncRawKeyboard()
     {
         if (rawKeyboard is null)
             return;
-        if (!model.Armed)
+        if (!model.Armed && !model.HotkeyTesting)
         {
             rawKeyboard.Stop();
             return;
@@ -171,6 +183,60 @@ public partial class MainWindow : Window
         {
             log.Record(Severity.Warn, "Hotkey", "RawInputUnavailable",
                 "Background hotkey fallback could not start. The hotkey may not work while GTA has focus; use Alt+Tab and the Quick Button.", error: ex);
+        }
+    }
+
+    private void TestHotkey(object sender, RoutedEventArgs args)
+    {
+        if (model.HotkeyTesting)
+        {
+            EndHotkeyTest("stopped by the user");
+            return;
+        }
+        if (model.Armed || !registered)
+        {
+            log.Record(Severity.Warn, "Hotkey", "HotkeyTestRejected", "Register a hotkey and disarm before testing it.");
+            Show(Status.AttentionRequired, "Register a hotkey and disarm before testing it.");
+            return;
+        }
+        testHotkeyHits = testRawHits = 0;
+        model.HotkeyTesting = true;
+        SyncRawKeyboard();
+        hotkeyTest.Start();
+        Tabs.SelectedIndex = 1;
+        log.Record(Severity.Info, "Hotkey", "HotkeyTestStarted",
+            $"Hotkey test for 60 seconds ({model.Hotkey}). Switch to GTA and press it. Nothing will be disabled or closed.");
+        Show(Status.Ready, "Hotkey test running for 60 s: press the hotkey in GTA. Nothing will be disabled.");
+    }
+
+    private void TestHit(bool raw)
+    {
+        if (raw) testRawHits++; else testHotkeyHits++;
+        log.Record(Severity.Info, "Hotkey", "HotkeyTestReceived", raw
+            ? "Received through Raw Input (this path works while GTA has focus). No action taken."
+            : "Received through RegisterHotKey (WM_HOTKEY). No action taken.");
+        Show(Status.Ready, $"Hotkey test: press received ({testHotkeyHits} via RegisterHotKey, {testRawHits} via Raw Input). Nothing was disabled.");
+    }
+
+    private void EndHotkeyTest(string why)
+    {
+        if (!model.HotkeyTesting)
+            return;
+        hotkeyTest.Stop();
+        model.HotkeyTesting = false;
+        SyncRawKeyboard();
+        if (testHotkeyHits + testRawHits == 0)
+        {
+            log.Record(Severity.Warn, "Hotkey", "HotkeyTestNoInput",
+                $"Hotkey test {why}: no press reached CMM Guard. Try another combination such as Ctrl+Shift+F8. " +
+                "Overlays such as NVIDIA (Alt+F9/Alt+F10), Discord or Steam may take the shortcut first.");
+            Show(Status.AttentionRequired, "Hotkey test: no press reached CMM Guard. Try another combination in Setup.");
+        }
+        else
+        {
+            log.Record(Severity.Info, "Hotkey", "HotkeyTestEnded",
+                $"Hotkey test {why}: {testHotkeyHits} via RegisterHotKey, {testRawHits} via Raw Input.");
+            Show(Status.Ready, $"Hotkey test {why}. Received {testHotkeyHits} via RegisterHotKey and {testRawHits} via Raw Input.");
         }
     }
 
@@ -202,6 +268,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        EndHotkeyTest("ended because CMM Guard was armed");
         armedAdapters = model.Choices.Select(c => c.Id).ToArray();
         model.Armed = true;
         model.SetupExpanded = false;
@@ -537,6 +604,7 @@ public partial class MainWindow : Window
 
     private void SaveHotkey(object sender, RoutedEventArgs args)
     {
+        EndHotkeyTest("ended because the hotkey changed");
         var next = settings with
         {
             Ctrl = Ctrl.IsChecked == true,
@@ -737,6 +805,7 @@ public partial class MainWindow : Window
         NetworkChange.NetworkAddressChanged -= NetworkChanged;
         NetworkChange.NetworkAvailabilityChanged -= NetworkChanged;
         networkSettle.Stop();
+        hotkeyTest.Stop();
         timer.Stop();
         rawKeyboard?.Dispose();
         hotkey?.Dispose();

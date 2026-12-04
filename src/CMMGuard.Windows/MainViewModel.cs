@@ -37,6 +37,8 @@ internal sealed class MainViewModel : INotifyPropertyChanged
     public bool CanArm => !Busy && !Recovery && Available;
     public bool CanTrigger => CanArm && Armed;
     public string ArmLabel => Armed ? "_Disarm" : "_Arm";
+    public bool HotkeyTesting { get; set; }
+    public string TestLabel => HotkeyTesting ? "Stop _test" : "_Test hotkey";
     public ObservableCollection<AdapterChoice> Choices { get; } = [];
     public ObservableCollection<AdapterChoice> Uncertain { get; } = [];
 
