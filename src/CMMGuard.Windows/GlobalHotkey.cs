@@ -30,7 +30,7 @@ internal sealed class GlobalHotkey(nint window) : IDisposable
     }
 
     public static string[] SupportedKeys { get; } = Enum.GetNames<Key>()
-        .Where(k => k.Length == 1 && char.IsAsciiLetter(k[0]) ||
+        .Where(k => k == nameof(Key.OemPlus) || k.Length == 1 && char.IsAsciiLetter(k[0]) ||
             k.Length == 2 && k[0] == 'D' && char.IsAsciiDigit(k[1]) ||
             k.StartsWith('F') && int.TryParse(k.AsSpan(1), out var number) && number is >= 1 and <= 11)
         .ToArray();

@@ -13,7 +13,7 @@ internal sealed class WindowsNetwork : INetwork
         "SELECT InterfaceIndex, DestinationPrefix FROM MSFT_NetRoute WHERE DestinationPrefix = '0.0.0.0/0' " +
         "OR DestinationPrefix = '::/0' OR DestinationPrefix = '0.0.0.0/1' OR DestinationPrefix = '128.0.0.0/1' " +
         "OR DestinationPrefix = '::/1' OR DestinationPrefix = '8000::/1'",
-        row => new Route((uint)row["InterfaceIndex"], (string)row["DestinationPrefix"])));
+        row => new Route(Convert.ToUInt32(row["InterfaceIndex"]), (string)row["DestinationPrefix"])));
 
     public Adapter Read(Guid id) => ReadAdapters().SingleOrDefault(a => a.Id == id)
         ?? throw new InvalidOperationException($"Interface {id:B} is unavailable. Reconnect it and retry.");
@@ -53,9 +53,9 @@ internal sealed class WindowsNetwork : INetwork
         row =>
         {
             var id = Guid.TryParse(row["InterfaceGuid"] as string, out var guid) ? guid : Guid.Empty;
-            var index = (uint)row["InterfaceIndex"];
+            var index = Convert.ToUInt32(row["InterfaceIndex"]);
             var description = (string)row["InterfaceDescription"];
-            var enabled = (uint)row["InterfaceAdminStatus"] switch
+            var enabled = Convert.ToUInt32(row["InterfaceAdminStatus"]) switch
             {
                 1 => true,
                 2 => false,

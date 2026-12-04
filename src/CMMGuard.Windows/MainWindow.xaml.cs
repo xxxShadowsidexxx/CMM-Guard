@@ -69,7 +69,13 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            Show(Status.AttentionRequired, ex.Message);
+            // Do not silently leave every button disabled after a startup failure.
+            // Network operations remain locked; manual recovery information stays available.
+            model.Available = false;
+            model.NetworkStatus = "Initialization failed — network controls unavailable.";
+            Show(Status.AttentionRequired, "Startup failed: " + ex.Message +
+                Environment.NewLine + "Check administrator privileges and %ProgramData%\\CMMGuard. " +
+                "Windows recovery instructions remain available.");
         }
         finally
         {
