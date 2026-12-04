@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using CMMGuard.Core;
 
 namespace CMMGuard.Windows;
 
@@ -8,8 +9,18 @@ internal sealed record AdapterChoice(Guid Id, string Label)
     public bool Selected { get; set; }
 }
 
+/// <summary>One row of the Progress checklist: mark, step name and latest detail.</summary>
+internal sealed record StepRow(Stage Stage, string Name, string Mark, string Text, string Color);
+
 internal sealed class MainViewModel : INotifyPropertyChanged
 {
+    public string Operation { get; set; } = "No operation has run in this session yet.";
+    public bool SetupExpanded { get; set; } = true;
+    public string SetupSummary { get; set; } = "Setup";
+    public ObservableCollection<GameInstall> Installs { get; } = [];
+    public ObservableCollection<StepRow> Steps { get; } = [];
+    public int CompletedSteps => Steps.Count(s => s.Mark is "✓" or "–");
+
     public string Status { get; set; } = "Starting";
     public string Detail { get; set; } = "";
     public string NetworkStatus { get; set; } = "Network routes have not been checked.";

@@ -17,8 +17,7 @@ public partial class MainWindow
 
     private void AttachLog()
     {
-        log = new EventLog(() => local?.PathFor("logs") ??
-            throw new UnauthorizedAccessException("Protected program data is unavailable."));
+        log = new EventLog();
         EventList.ItemsSource = visibleLog;
         SeverityFilter.ItemsSource = Enum.GetValues<Severity>();
         SeverityFilter.SelectedItem = Severity.Info;
@@ -71,7 +70,7 @@ public partial class MainWindow
     private void ClearLogView(object sender, RoutedEventArgs args)
     {
         visibleLog.Clear();
-        logActionNotice = "View cleared. Saved logs and recovery data are intact.";
+        logActionNotice = "View cleared. The recovery journal is intact; new events keep appearing.";
         UpdateLogNotice();
     }
 
@@ -119,6 +118,5 @@ public partial class MainWindow
         log.Record(Severity.Error, "Logging", step, message, error: error);
     }
 
-    private void UpdateLogNotice() => LogNotice.Text = string.Join(" ",
-        new[] { log?.StorageError, logActionNotice }.Where(value => value is not null));
+    private void UpdateLogNotice() => LogNotice.Text = logActionNotice ?? "";
 }

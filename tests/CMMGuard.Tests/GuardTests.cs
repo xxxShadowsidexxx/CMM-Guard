@@ -31,8 +31,46 @@ public sealed class GuardTests
         await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
         Assert.Equal(["save:Planned,Planned", "save:Attempting,Planned", "disable:1", "save:Disabled,Planned",
             "save:Disabled,Attempting", "disable:2", "save:Disabled,Disabled", "close"], fixture.Events);
-        Assert.Equal([Status.Disconnecting, Status.Disconnecting, Status.Disconnecting, Status.ClosingGta, Status.Offline],
-            fixture.Reports.Select(report => report.Status));
+        Assert.Equal([Stage.Routes, Stage.Journal, Stage.Adapters, Stage.Verify, Stage.Game],
+            fixture.Reports.Where(r => r.State == StageState.Done).Select(r => r.Stage!.Value));
+        Assert.DoesNotContain(fixture.Reports, r => r.State == StageState.Failed);
+        Assert.Equal(Status.Offline, fixture.Reports.Last().Status);
+        Assert.True(fixture.Reports.FindIndex(r => r is { Stage: Stage.Verify, State: StageState.Done }) <
+            fixture.Reports.FindIndex(r => r.Status == Status.ClosingGta));
+    }
+
+    [Fact]
+    public async Task SuccessfulRestoreReportsEachStage()
+    {
+        var fixture = new Fixture();
+        await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
+        fixture.Reports.Clear();
+        await fixture.Guard.RestoreAsync(new HashSet<Guid>());
+        Assert.Equal([Stage.Restore, Stage.Cleanup],
+            fixture.Reports.Where(r => r.State == StageState.Done).Select(r => r.Stage!.Value));
+        Assert.Equal(2, fixture.Reports.Count(r => r.Message.StartsWith("Enabled ", StringComparison.Ordinal)));
+        Assert.Equal(Status.Ready, fixture.Reports.Last().Status);
+    }
+
+    [Fact]
+    public async Task FailureIsAttributedToTheStageThatFailed()
+    {
+        var fixture = new Fixture();
+        fixture.Network.OnChange = (id, enable) =>
+        {
+            if (id == fixture.Secondary && !enable)
+                throw new UnauthorizedAccessException("Adapter permission denied");
+        };
+        await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
+        var last = fixture.Reports.Last();
+        Assert.Equal((Status.AttentionRequired, Stage.Adapters, StageState.Failed), (last.Status, last.Stage, last.State));
+        Assert.DoesNotContain(fixture.Reports, r => r.Stage is Stage.Verify or Stage.Game);
+        Assert.Contains(fixture.Reports, r => r.Message.StartsWith("Disabled Ethernet", StringComparison.Ordinal));
+
+        var noJournal = new Fixture();
+        noJournal.Store.FailWrite = true;
+        await noJournal.Guard.DisconnectAsync([noJournal.Primary, noJournal.Secondary], ImagePath);
+        Assert.Equal((Stage.Journal, StageState.Failed), (noJournal.Reports.Last().Stage, noJournal.Reports.Last().State));
     }
 
     [Fact]
@@ -80,8 +118,7 @@ public sealed class GuardTests
     [Fact]
     public async Task I225VReportedExceptionReconcilesWithoutEnablingAnAlreadyEnabledAdapter()
     {
-        using var directory = new LogDirectory();
-        await using var log = new EventLog(() => directory.Path);
+        var log = new EventLog();
         var fixture = new Fixture("Intel(R) Ethernet Controller (3) I225-V", primaryIndex: 14);
         fixture.Network.Routes.RemoveAll(r => r.Index == 2);
         fixture.Network.OnChange = (_, _) =>
@@ -220,6 +257,8 @@ public sealed class GuardTests
         };
         await fixture.Guard.RestoreAsync(new HashSet<Guid>());
         Assert.Equal([Step.Restored, Step.Disabled], fixture.Store.Value!.Entries.Select(e => e.Step));
+        Assert.Equal((Stage.Restore, StageState.Failed), (fixture.Reports.Last().Stage, fixture.Reports.Last().State));
+        Assert.DoesNotContain(fixture.Reports, r => r.Stage == Stage.Cleanup);
         fixture.Network.OnChange = null;
         await fixture.Guard.RestoreAsync(new HashSet<Guid>());
         Assert.Single(fixture.Events, item => item == "enable:1");

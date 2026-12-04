@@ -60,3 +60,7 @@ User tested on Windows with:
 
 ## Execution instruction
 Implement the code change and tests. Do not just answer with a plan. Review the diff, compile/test in Windows CI where possible, create PR. Summarize changed files, test commands, actual pass/fail, and any unverified hardware/OS behaviors.
+
+## Decision after implementation (2026-12-04)
+
+The repository owner decided that the event log stays **in the application window only**. Do not add automatic log files. This overrides the persistent-log item above. Keep **Copy Log** and **Export Log** for user-initiated saving. The recovery journal (`restore.json`) and `settings.json` remain the only files the app writes by itself. To keep errors visible without a file, the in-memory buffer evicts the oldest non-error records first.
