@@ -53,6 +53,35 @@ public sealed class DiagnosticsTests
     }
 
     [Fact]
+    public void RawChordFiresOncePerPressWithExactModifiers()
+    {
+        const uint f10 = 0x79, f9 = 0x78;
+        var chord = new ChordDetector(f10, ctrl: true, alt: true, shift: false);
+
+        Assert.False(chord.Process(f9, false, true, true, false));   // another key
+        Assert.True(chord.Process(f10, false, true, true, false));   // Ctrl+Alt+F10
+        Assert.False(chord.Process(f10, false, true, true, false));  // auto-repeat while held
+        Assert.False(chord.Process(f10, true, true, true, false));   // release
+        Assert.True(chord.Process(f10, false, true, true, false));   // next press
+
+        chord.Process(f10, true, false, false, false);
+        Assert.False(chord.Process(f10, false, false, true, false)); // Alt+F10 only
+        chord.Process(f10, true, false, false, false);
+        Assert.False(chord.Process(f10, false, true, true, true));   // extra Shift
+        chord.Process(f10, true, false, false, false);
+        Assert.False(chord.Process(f10, false, false, false, false)); // bare F10
+    }
+
+    [Fact]
+    public void HotkeyAndRawInputForOnePressActOnce()
+    {
+        Assert.False(Activation.IsDuplicate(null, 1_000));
+        Assert.True(Activation.IsDuplicate(1_000, 1_100));
+        Assert.False(Activation.IsDuplicate(1_000, 1_000 + Activation.DuplicateWindowMilliseconds));
+        Assert.False(Activation.IsDuplicate(5_000, 1_000)); // clock went backwards
+    }
+
+    [Fact]
     public void LostOrStaleHotkeyCannotTriggerAnArmedOperation()
     {
         Assert.NotNull(Activation.BlockReason(false, true, false, false, true));

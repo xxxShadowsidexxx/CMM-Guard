@@ -24,7 +24,7 @@ Each player runs the app independently and presses their own hotkey. **No networ
 
 ## Required UX
 - Clearly display GTA process status, connectivity state, selected hotkey, adapter(s) that will be affected, and last operation/error.
-- User configures and persists a global hotkey. Default should be safely non-conflicting (propose Ctrl+Alt+F10, but handle inability to register and allow rebinding). Detect through `RegisterHotKey`; do **not** implement a low-level keyboard hook or keylogger.
+- User configures and persists a global hotkey. Default should be safely non-conflicting (propose Ctrl+Alt+F10, but handle inability to register and allow rebinding). Detect through `RegisterHotKey`; do **not** implement a low-level keyboard hook or keylogger. *(Amended 2026-12-04 by the owner: while armed, a passive Raw Input `RIDEV_INPUTSINK` fallback that matches only the configured chord is allowed, because GTA V suppresses `RegisterHotKey` while focused. See AGENTS.md.)*
 - Simple primary **CMM Save Quick Button** for user-triggered local action, with optional brief confirmation in the UI for manual clicking; hotkey should trigger directly once app is armed. Include an explicit Arm/Disarm control and clear warnings about the effect.
 - After disconnection, **ENABLE NETWORK** must be dominant and keyboard-accessible; it operates locally while offline.
 - Do not silently auto-restore immediately after process termination; manual restoration is the default.

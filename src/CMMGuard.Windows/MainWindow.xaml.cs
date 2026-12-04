@@ -30,6 +30,8 @@ public partial class MainWindow : Window
     private IJournal? journal;
     private Guard? guard;
     private GlobalHotkey? hotkey;
+    private RawKeyboard? rawKeyboard;
+    private long? lastActivation;
     private Settings settings = Settings.Default;
     private bool registered;
     private bool monitoring;
@@ -72,6 +74,7 @@ public partial class MainWindow : Window
             var source = (HwndSource)PresentationSource.FromVisual(this);
             source.AddHook(ReceiveHotkey);
             hotkey = new GlobalHotkey(source.Handle, log);
+            rawKeyboard = new RawKeyboard(source.Handle, log);
             try
             {
                 settings = local.ReadSettings();
@@ -126,10 +129,49 @@ public partial class MainWindow : Window
                 $"Global hotkey received. Armed={model.Armed}; registered={registered}; busy={model.Busy}.");
             if (hotkey?.Matches(lparam) != true)
                 log.Record(Severity.Warn, "Hotkey", "TriggerIgnored", "The received chord does not match the active registration.");
-            else if (CanDispatch())
-                _ = Trigger("Global hotkey");
+            else
+                Activate("Global hotkey");
+        }
+        else if (message == RawKeyboard.Message && rawKeyboard?.Matches(lparam) == true)
+        {
+            // Not handled: WPF passes WM_INPUT on to DefWindowProc, which releases the raw input data.
+            log.Record(Severity.Info, "Hotkey", "RawInputMatched",
+                "Configured chord seen through the background Raw Input fallback (works while GTA has focus).");
+            Activate("Raw Input hotkey");
         }
         return 0;
+    }
+
+    /// <summary>One physical press may arrive as both WM_HOTKEY and WM_INPUT; act on the first only.</summary>
+    private void Activate(string source)
+    {
+        var now = Environment.TickCount64;
+        if (Activation.IsDuplicate(lastActivation, now))
+        {
+            log.Record(Severity.Debug, "Hotkey", "DuplicateSuppressed", $"{source} repeated the same press; ignored.");
+            return;
+        }
+        lastActivation = now;
+        if (CanDispatch())
+            _ = Trigger(source);
+    }
+
+    /// <summary>The Raw Input fallback runs only while armed.</summary>
+    private void SyncRawKeyboard()
+    {
+        if (rawKeyboard is null)
+            return;
+        if (!model.Armed)
+        {
+            rawKeyboard.Stop();
+            return;
+        }
+        try { rawKeyboard.Start(settings); }
+        catch (Exception ex)
+        {
+            log.Record(Severity.Warn, "Hotkey", "RawInputUnavailable",
+                "Background hotkey fallback could not start. The hotkey may not work while GTA has focus; use Alt+Tab and the Quick Button.", error: ex);
+        }
     }
 
     private bool CanDispatch()
@@ -146,6 +188,7 @@ public partial class MainWindow : Window
         if (model.Armed)
         {
             model.Armed = false;
+            SyncRawKeyboard();
             log.Record(Severity.Info, "UI", "Disarmed", "Disarmed by the user.");
             Show(Status.Ready, "Disarmed.");
             return;
@@ -162,6 +205,7 @@ public partial class MainWindow : Window
         armedAdapters = model.Choices.Select(c => c.Id).ToArray();
         model.Armed = true;
         model.SetupExpanded = false;
+        SyncRawKeyboard();
         log.Record(Severity.Info, "UI", "Armed", $"Armed with {armedAdapters.Length} reviewed routing adapter(s).",
             string.Join(", ", armedAdapters));
         Show(Status.Ready, $"Armed for one operation ({armedAdapters.Length} adapter(s)). Use the hotkey or CMM Save Quick Button.");
@@ -178,6 +222,7 @@ public partial class MainWindow : Window
     {
         log.Record(Severity.Info, "UI", "TriggerReceived", $"{source} accepted.");
         model.Armed = false;
+        SyncRawKeyboard();
         Show(Status.Disconnecting, "Checking the reviewed routes.");
         if (!await Task.Run(() => File.Exists(settings.GamePath)))
             throw new FileNotFoundException("The selected GTA5.exe is no longer available. Browse to it again.");
@@ -322,6 +367,7 @@ public partial class MainWindow : Window
         if (!model.Armed)
             return;
         model.Armed = false;
+        SyncRawKeyboard();
         log.Record(Severity.Warn, "UI", "AutoDisarmed", reason);
         Show(Status.AttentionRequired, reason);
     }
@@ -692,6 +738,7 @@ public partial class MainWindow : Window
         NetworkChange.NetworkAvailabilityChanged -= NetworkChanged;
         networkSettle.Stop();
         timer.Stop();
+        rawKeyboard?.Dispose();
         hotkey?.Dispose();
         local?.Dispose();
     }
