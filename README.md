@@ -1,6 +1,6 @@
 # CMM Guard
 
-CMM Guard is a local Windows 10/11 tool. Once armed, it disables the network adapters you reviewed, verifies the resulting default-route state, and then force-closes the GTA5.exe you configured if it is running. Use **Enable Network** to restore the adapters from the local recovery journal. The tool works offline and needs no account or service.
+CMM Guard is a local Windows 10/11 tool. Once armed, it disables the network adapters you reviewed, verifies the resulting default-route state, and then force-closes the GTA5.exe you configured if it is running. Use **Enable Network** to restore the adapters from the local recovery journal. The **Progress** panel marks each step of the current operation (routes, recovery journal, adapters, verification, GTA5.exe; or restore and journal cleanup) as done, skipped or failed, and the **Log** panel lists every action with a timestamp. The log lives only in the window: it is not written to disk, and **Copy log** puts it on the clipboard. The tool works offline and needs no account or service.
 
 Disabling an adapter can interrupt VPNs and other applications. GTA Online challenge progress preservation is unverified. The old P2P experiment remains on the historical `feature/p2p-spike` branch.
 
@@ -13,6 +13,13 @@ dotnet restore CMMGuard.slnx
 dotnet build CMMGuard.slnx -c Release --no-restore
 dotnet test CMMGuard.slnx -c Release --no-build
 Start-Process .\src\CMMGuard.Windows\bin\Release\net10.0-windows\CMMGuard.Windows.exe
+```
+
+To produce one standalone `CMMGuard.Windows.exe` that runs without an installed .NET runtime:
+
+```powershell
+dotnet publish src\CMMGuard.Windows\CMMGuard.Windows.csproj -c Release -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish\win-x64
 ```
 
 Windows presents a UAC prompt because the application changes adapter state. Only approve it when launching a build you trust.
@@ -34,7 +41,7 @@ if ($adapter.Count -ne 1) { throw 'Expected exactly one adapter for the recorded
 $adapter | Enable-NetAdapter -Confirm
 ```
 
-Repeat only for adapters you confirmed CMM Guard disabled. Journal entries with `Step` 2 are confirmed disables. Step 1 is uncertain and requires your judgment. Steps 0 and 3 need no action. Restart CMM Guard and select **Enable Network** to reconcile the journal if it is readable. If a journal is corrupt, keep a copy for diagnosis and move it out of the CMMGuard folder only after completing manual recovery. The folder and `operations.jsonl` require administrator access.
+Repeat only for adapters you confirmed CMM Guard disabled. Journal entries with `Step` 2 are confirmed disables. Step 1 is uncertain and requires your judgment. Steps 0 and 3 need no action. Restart CMM Guard and select **Enable Network** to reconcile the journal if it is readable. If a journal is corrupt, keep a copy for diagnosis and move it out of the CMMGuard folder only after completing manual recovery. The folder requires administrator access.
 
 If the WMI provider is slow, keep the application open until it reports the outcome. If an adapter is missing, reconnect it before retrying. If GTA access or image verification fails, the network journal remains available for recovery.
 

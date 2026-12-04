@@ -10,6 +10,14 @@ namespace CMMGuard.Windows;
 
 public partial class MainWindow : Window
 {
+    private static readonly (Stage Stage, string Name)[] DisconnectSteps =
+    [
+        (Stage.Routes, "Routes"), (Stage.Journal, "Recovery journal"), (Stage.Adapters, "Adapters"),
+        (Stage.Verify, "Verification"), (Stage.Game, "GTA5.exe")
+    ];
+    private static readonly (Stage Stage, string Name)[] RestoreSteps =
+        [(Stage.Restore, "Restore adapters"), (Stage.Cleanup, "Journal cleanup")];
+
     private readonly MainViewModel model = new();
     private readonly WindowsNetwork network = new();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -20,6 +28,8 @@ public partial class MainWindow : Window
     private Settings settings = Settings.Default;
     private bool registered;
     private bool monitoring;
+    private string operationName = "";
+    private string? lastGameStatus;
     private Guid[] armedAdapters = [];
 
     public MainWindow()
@@ -33,21 +43,20 @@ public partial class MainWindow : Window
     {
         try
         {
+            AddLog("INFO", "CMM Guard started.");
             local = new LocalStorage();
+            AddLog("OK", "Running as administrator. Data folder: " + local.PathFor(""));
             journal = new FileJournal(local.PathFor("restore.json"));
-            guard = new Guard(network, new WindowsGame(), journal, report =>
-            {
-                string? logError = null;
-                try { local.Log(report); }
-                catch (Exception ex) { logError = ex.Message; }
-                Dispatcher.Invoke(() => Show(report.Status, logError is null
-                    ? report.Message : report.Message + Environment.NewLine + "Log error: " + logError));
-            });
+            guard = new Guard(network, new WindowsGame(), journal, report => Dispatcher.Invoke(() => OnReport(report)));
 
             var source = (HwndSource)PresentationSource.FromVisual(this);
             source.AddHook(ReceiveHotkey);
             hotkey = new GlobalHotkey(source.Handle);
-            try { settings = local.ReadSettings(); }
+            try
+            {
+                settings = local.ReadSettings();
+                AddLog("INFO", "Settings loaded.");
+            }
             catch (Exception ex) { Show(Status.AttentionRequired, "Settings could not be loaded: " + ex.Message); }
             Ctrl.IsChecked = settings.Ctrl;
             Alt.IsChecked = settings.Alt;
@@ -55,6 +64,9 @@ public partial class MainWindow : Window
             Keys.ItemsSource = GlobalHotkey.SupportedKeys;
             Keys.SelectedItem = settings.Key;
             model.GamePath = settings.GamePath;
+            AddLog(File.Exists(settings.GamePath) ? "INFO" : "WARN", string.IsNullOrEmpty(settings.GamePath)
+                ? "GTA5.exe is not selected yet."
+                : File.Exists(settings.GamePath) ? "GTA5.exe: " + settings.GamePath : "Saved GTA5.exe path no longer exists: " + settings.GamePath);
             Register(settings);
             model.Available = true;
             if (await UpdateRecovery())
@@ -63,7 +75,10 @@ public partial class MainWindow : Window
                 _ = Dispatcher.BeginInvoke(() => RestoreButton.Focus());
             }
             else
+            {
+                AddLog("OK", "No pending recovery journal.");
                 await ReadRoutes();
+            }
             timer.Start();
             await CheckGame();
         }
@@ -84,7 +99,12 @@ public partial class MainWindow : Window
         {
             handled = true;
             if (model.CanTrigger && registered)
+            {
+                AddLog("INFO", "Hotkey pressed.");
                 _ = Trigger();
+            }
+            else
+                AddLog("WARN", "Hotkey pressed but ignored: CMM Guard is not armed or is busy.");
         }
         return 0;
     }
@@ -96,15 +116,20 @@ public partial class MainWindow : Window
         model.Choices.Clear();
         model.NetworkStatus = "Checking Windows routing tables…";
         model.Refresh();
+        AddLog("INFO", "Reading Windows default routes.");
         var candidates = await Task.Run(() => network.Snapshot().Candidates());
         foreach (var adapter in candidates)
+        {
             model.Choices.Add(new(adapter.Id, $"{adapter.Name} · interface {adapter.Index}") { Selected = candidates.Count == 1 });
+            AddLog("INFO", $"Routing adapter: {adapter.Name} · interface {adapter.Index} · {adapter.Id:B}");
+        }
         model.NetworkStatus = candidates.Count switch
         {
             0 => "Windows has no enabled default or split-default route adapters.",
             1 => "Windows has one enabled routing adapter.",
             _ => "Windows has multiple routing adapters. Explicitly select each adapter to proceed."
         };
+        AddLog(candidates.Count == 0 ? "WARN" : "OK", model.NetworkStatus);
         Show(Status.Ready, candidates.Count == 0 ? "Connect to a network, then refresh adapters." : "Review the adapters before arming.");
     }
 
@@ -118,6 +143,11 @@ public partial class MainWindow : Window
         finally
         {
             monitoring = false;
+            if (model.GameStatus != lastGameStatus)
+            {
+                lastGameStatus = model.GameStatus;
+                AddLog("INFO", model.GameStatus + ".");
+            }
             model.Refresh();
         }
     }
@@ -130,6 +160,8 @@ public partial class MainWindow : Window
         model.Recovery = saved is not null;
         if (saved is not null)
         {
+            AddLog("WARN", $"Recovery journal {saved.Id} from {saved.CreatedUtc.ToLocalTime():g}: " +
+                string.Join(", ", saved.Entries.Select(e => $"{e.Name} = {e.Step}")));
             foreach (var entry in saved.Entries.Where(e => e.Step == Step.Attempting))
                 model.Uncertain.Add(new(entry.Id, $"Approve recovery of uncertain adapter: {entry.Name} ({entry.Id:B})"));
             model.NetworkStatus = "Network recovery is pending. Reconnect using Enable Network.";
@@ -156,6 +188,7 @@ public partial class MainWindow : Window
             settings = next;
             model.GamePath = settings.GamePath;
             model.Refresh();
+            AddLog("OK", "GTA5.exe saved: " + settings.GamePath);
         }
         catch (Exception ex) { Show(Status.AttentionRequired, ex.Message); }
     }
@@ -192,6 +225,7 @@ public partial class MainWindow : Window
             ? "Active: " + (candidate.Ctrl ? "Ctrl+" : "") + (candidate.Alt ? "Alt+" : "") +
                 (candidate.Shift ? "Shift+" : "") + candidate.Key
             : "No hotkey registered";
+        AddLog(registered ? "OK" : "WARN", "Hotkey: " + model.Hotkey + ".");
         model.Refresh();
         return registered;
     }
@@ -213,13 +247,16 @@ public partial class MainWindow : Window
 
         armedAdapters = model.Choices.Select(c => c.Id).ToArray();
         model.Armed = true;
-        Show(Status.Ready, "Armed for one operation. Use the hotkey or CMM Save Quick Button.");
+        Show(Status.Ready, $"Armed for one operation ({armedAdapters.Length} adapter(s)). Use the hotkey or CMM Save Quick Button.");
     }
 
     private async void QuickTrigger(object sender, RoutedEventArgs args)
     {
         if (model.CanTrigger)
+        {
+            AddLog("INFO", "CMM Save Quick Button pressed.");
             await Trigger();
+        }
     }
 
     private Task Trigger() => Run(async () =>
@@ -235,13 +272,16 @@ public partial class MainWindow : Window
 
     private async void Restore(object sender, RoutedEventArgs args) => await Run(async () =>
     {
+        AddLog("INFO", "Enable Network pressed.");
         var approved = model.Uncertain.Where(c => c.Selected).Select(c => c.Id).ToHashSet();
+        if (approved.Count > 0)
+            AddLog("WARN", $"User approved recovery of {approved.Count} uncertain adapter(s).");
         await guard!.RestoreAsync(approved);
         if (!await UpdateRecovery())
         {
             var detail = model.Detail;
             await ReadRoutes();
-            Show(Status.Ready, detail);
+            Show(Status.Ready, detail, log: false);
         }
     });
 
@@ -255,6 +295,7 @@ public partial class MainWindow : Window
         reminder.Tick += (_, _) =>
         {
             model.Detail = "Still waiting for Windows. Keep this window open or see Windows recovery instructions.";
+            AddLog("WARN", model.Detail);
             model.Refresh();
         };
         reminder.Start();
@@ -268,7 +309,64 @@ public partial class MainWindow : Window
         }
     }
 
-    private void Show(Status status, string message)
+    private void OnReport(Report report)
+    {
+        if (report.Stage is { } stage)
+            UpdateStep(stage, report.State, report.Message);
+
+        if (operationName.Length > 0 && report.Status is Status.Offline or Status.Ready or Status.AttentionRequired)
+        {
+            var failed = report.Status == Status.AttentionRequired;
+            model.Operation = $"{operationName} — {(failed ? "stopped, attention required" : "completed")}";
+            if (failed)
+            {
+                for (var i = 0; i < model.Steps.Count; i++)
+                    if (model.Steps[i].Mark is "·" or "›")
+                        model.Steps[i] = Row(model.Steps[i], model.Steps[i].Mark == "›" ? StageState.Failed : null, "not started");
+            }
+            operationName = "";
+        }
+
+        var level = report.Status == Status.AttentionRequired || report.State == StageState.Failed ? "ERROR"
+            : report.Stage is null ? (report.Status is Status.Offline or Status.Ready ? "OK" : "INFO")
+            : report.State switch { StageState.Done => "OK", StageState.Skipped => "SKIP", _ => "INFO" };
+        var prefix = report.Stage is { } named ? $"[{NameOf(named)}] " : "";
+        Show(report.Status, report.Message, log: false);
+        AddLog(level, prefix + report.Message);
+    }
+
+    private void UpdateStep(Stage stage, StageState state, string message)
+    {
+        var template = stage is Stage.Restore or Stage.Cleanup ? RestoreSteps : DisconnectSteps;
+        var matches = model.Steps.Count == template.Length && model.Steps[0].Stage == template[0].Stage;
+        if (stage == template[0].Stage && state == StageState.Running && (!matches || model.Steps[0].Mark != "›"))
+        {
+            model.Steps.Clear();
+            foreach (var (s, name) in template)
+                model.Steps.Add(new StepRow(s, name, "·", "waiting", "#6B7280"));
+            operationName = template == RestoreSteps ? "Enable Network" : "Disconnect";
+            model.Operation = $"{operationName} — in progress, started {DateTime.Now:HH:mm:ss}";
+        }
+
+        var index = model.Steps.ToList().FindIndex(r => r.Stage == stage);
+        if (index >= 0)
+            model.Steps[index] = Row(model.Steps[index], state, message);
+        model.Refresh();
+    }
+
+    private static StepRow Row(StepRow row, StageState? state, string text) => state switch
+    {
+        StageState.Running => row with { Mark = "›", Text = text, Color = "#1D4ED8" },
+        StageState.Done => row with { Mark = "✓", Text = text, Color = "#15803D" },
+        StageState.Skipped => row with { Mark = "–", Text = text, Color = "#6B7280" },
+        StageState.Failed => row with { Mark = "✗", Text = text, Color = "#B91C1C" },
+        _ => row with { Mark = "·", Text = text, Color = "#6B7280" }
+    };
+
+    private static string NameOf(Stage stage) =>
+        DisconnectSteps.Concat(RestoreSteps).First(s => s.Stage == stage).Name;
+
+    private void Show(Status status, string message, bool log = true)
     {
         model.Status = status switch
         {
@@ -277,8 +375,42 @@ public partial class MainWindow : Window
             _ => status.ToString()
         };
         model.Detail = message;
+        if (log)
+            AddLog(status == Status.AttentionRequired ? "ERROR" : "INFO", message);
         model.Refresh();
     }
+
+    private void AddLog(string level, string message)
+    {
+        var color = level switch
+        {
+            "ERROR" => "#F87171",
+            "WARN" => "#FBBF24",
+            "OK" => "#4ADE80",
+            "SKIP" => "#9CA3AF",
+            _ => "#E5E7EB"
+        };
+        var line = new LogLine(DateTime.Now.ToString("HH:mm:ss"), level, message, color);
+        model.Log.Add(line);
+        while (model.Log.Count > MainViewModel.MaxLogLines)
+            model.Log.RemoveAt(0);
+        LogList.ScrollIntoView(line);
+    }
+
+    private void CopyLog(object sender, RoutedEventArgs args)
+    {
+        var lines = LogList.SelectedItems.Count > 1
+            ? LogList.SelectedItems.Cast<LogLine>().OrderBy(model.Log.IndexOf)
+            : model.Log.AsEnumerable();
+        try
+        {
+            Clipboard.SetText(string.Join(Environment.NewLine, lines));
+            AddLog("INFO", "Log copied to the clipboard.");
+        }
+        catch (Exception ex) { AddLog("WARN", "Could not copy the log: " + ex.Message); }
+    }
+
+    private void ClearLog(object sender, RoutedEventArgs args) => model.Log.Clear();
 
     private void ManualRecovery(object sender, RoutedEventArgs args) => MessageBox.Show(this,
         "Press Win+R, enter ncpa.cpl, then right-click each adapter CMM Guard disabled and select Enable. " +
@@ -302,6 +434,7 @@ public partial class MainWindow : Window
             args.Cancel = true;
             return;
         }
+        AddLog("INFO", "CMM Guard closed.");
         timer.Stop();
         hotkey?.Dispose();
         local?.Dispose();

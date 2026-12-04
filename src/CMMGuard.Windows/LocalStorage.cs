@@ -70,15 +70,5 @@ internal sealed class LocalStorage : IDisposable
 
     public void Save(Settings settings) => AtomicJson.Write(PathFor("settings.json"), settings);
 
-    public void Log(Report report)
-    {
-        File.AppendAllText(PathFor("operations.jsonl"), JsonSerializer.Serialize(new
-        {
-            Utc = DateTimeOffset.UtcNow,
-            State = report.Status.ToString(),
-            report.Message
-        }) + Environment.NewLine);
-    }
-
     public void Dispose() => instance.Dispose();
 }
