@@ -30,14 +30,29 @@ public partial class MainWindow : Window
     private bool monitoring;
     private string operationName = "";
     private string? lastGameStatus;
+    private bool syncingGames;
     private Guid[] armedAdapters = [];
+    // Windows raises several address events per change; wait for them to settle before re-reading routes.
+    private readonly DispatcherTimer networkSettle = new() { Interval = TimeSpan.FromSeconds(2) };
 
     public MainWindow()
     {
         InitializeComponent();
         DataContext = model;
         timer.Tick += async (_, _) => await CheckGame();
+        networkSettle.Tick += async (_, _) =>
+        {
+            networkSettle.Stop();
+            if (!model.Busy && !model.Recovery && model.Available)
+                await Run(() => ReadRoutes(automatic: true));
+        };
     }
+
+    private void NetworkChanged(object? sender, EventArgs args) => Dispatcher.BeginInvoke(() =>
+    {
+        networkSettle.Stop();
+        networkSettle.Start();
+    });
 
     private async void Initialize(object sender, RoutedEventArgs args)
     {
@@ -64,12 +79,10 @@ public partial class MainWindow : Window
             Keys.ItemsSource = GlobalHotkey.SupportedKeys;
             Keys.SelectedItem = settings.Key;
             model.GamePath = settings.GamePath;
-            AddLog(File.Exists(settings.GamePath) ? "INFO" : "WARN", string.IsNullOrEmpty(settings.GamePath)
-                ? "GTA5.exe is not selected yet."
-                : File.Exists(settings.GamePath) ? "GTA5.exe: " + settings.GamePath : "Saved GTA5.exe path no longer exists: " + settings.GamePath);
             Register(settings);
             model.Available = true;
-            if (await UpdateRecovery())
+            var recovery = await UpdateRecovery();
+            if (recovery)
             {
                 Show(Status.AttentionRequired, "Interrupted operation detected. Review the recovery options.");
                 _ = Dispatcher.BeginInvoke(() => RestoreButton.Focus());
@@ -79,8 +92,14 @@ public partial class MainWindow : Window
                 AddLog("OK", "No pending recovery journal.");
                 await ReadRoutes();
             }
+            await DetectGame();
+            System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += NetworkChanged;
+            System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += NetworkChanged;
             timer.Start();
             await CheckGame();
+            UpdateSetup(collapseIfReady: true);
+            if (!recovery && model.Detail.StartsWith("Review the adapters", StringComparison.Ordinal) && !model.SetupExpanded)
+                Show(Status.Ready, "Setup is complete. Select Arm when you are ready.", log: false);
         }
         catch (Exception ex)
         {
@@ -109,28 +128,182 @@ public partial class MainWindow : Window
         return 0;
     }
 
-    private async void Refresh(object sender, RoutedEventArgs args) => await Run(ReadRoutes);
+    private async void Refresh(object sender, RoutedEventArgs args) => await Run(() => ReadRoutes());
 
-    private async Task ReadRoutes()
+    /// <summary>
+    /// Reads the routing adapters. Automatic refreshes (after a Windows network change) stay quiet when nothing
+    /// changed, keep the user's ticks for adapters that are still present, and disarm if the armed set changed.
+    /// </summary>
+    private async Task ReadRoutes(bool automatic = false)
     {
+        IReadOnlyList<Adapter> candidates;
+        try
+        {
+            if (!automatic)
+            {
+                model.NetworkStatus = "Checking Windows routing tables…";
+                model.Refresh();
+                AddLog("INFO", "Reading Windows default routes.");
+            }
+            candidates = await Task.Run(() => network.Snapshot().Candidates());
+        }
+        catch (Exception ex) when (automatic)
+        {
+            AddLog("WARN", "Network changed, but the routes could not be read yet: " + ex.Message);
+            Disarm("Network changed while armed and the new routes could not be verified. Refresh adapters and arm again.");
+            return;
+        }
+
+        var ids = candidates.Select(a => a.Id).ToHashSet();
+        if (automatic && ids.SetEquals(model.Choices.Select(c => c.Id)))
+            return;
+
+        var ticked = model.Choices.Where(c => c.Selected).Select(c => c.Id).ToHashSet();
         model.Choices.Clear();
-        model.NetworkStatus = "Checking Windows routing tables…";
-        model.Refresh();
-        AddLog("INFO", "Reading Windows default routes.");
-        var candidates = await Task.Run(() => network.Snapshot().Candidates());
+        if (automatic)
+            AddLog("INFO", "Windows reported a network change; routing adapters updated.");
         foreach (var adapter in candidates)
         {
-            model.Choices.Add(new(adapter.Id, $"{adapter.Name} · interface {adapter.Index}") { Selected = candidates.Count == 1 });
+            model.Choices.Add(new(adapter.Id, $"{adapter.Name} · interface {adapter.Index}")
+            {
+                Selected = candidates.Count == 1 || ticked.Contains(adapter.Id)
+            });
             AddLog("INFO", $"Routing adapter: {adapter.Name} · interface {adapter.Index} · {adapter.Id:B}");
         }
         model.NetworkStatus = candidates.Count switch
         {
             0 => "Windows has no enabled default or split-default route adapters.",
-            1 => "Windows has one enabled routing adapter.",
-            _ => "Windows has multiple routing adapters. Explicitly select each adapter to proceed."
+            1 => "One routing adapter, selected automatically: " + candidates[0].Name + ".",
+            _ => "Several routing adapters. Tick each one in Setup to proceed."
         };
         AddLog(candidates.Count == 0 ? "WARN" : "OK", model.NetworkStatus);
-        Show(Status.Ready, candidates.Count == 0 ? "Connect to a network, then refresh adapters." : "Review the adapters before arming.");
+
+        if (model.Armed && !ids.SetEquals(armedAdapters))
+            Disarm("Routing adapters changed while armed. Review them and arm again.");
+        else if (!automatic)
+            Show(Status.Ready, candidates.Count == 0 ? "Connect to a network; adapters refresh automatically." : "Review the adapters before arming.", log: false);
+        UpdateSetup(collapseIfReady: false);
+    }
+
+    private void Disarm(string reason)
+    {
+        if (!model.Armed)
+            return;
+        model.Armed = false;
+        Show(Status.AttentionRequired, reason);
+    }
+
+    /// <summary>Finds GTA5.exe automatically and selects it when no valid copy is saved yet.</summary>
+    private async Task DetectGame()
+    {
+        AddLog("INFO", "Searching for GTA5.exe: running game, Rockstar and installed-program registry keys, Steam, Epic, default folders.");
+        var messages = new List<string>();
+        var installs = await Task.Run(() => GameLocator.Find(message => { lock (messages) messages.Add(message); }));
+        foreach (var message in messages)
+            AddLog("INFO", message);
+
+        var saved = File.Exists(settings.GamePath) ? Path.GetFullPath(settings.GamePath) : null;
+        if (saved is null && settings.GamePath.Length > 0)
+            AddLog("WARN", "The saved GTA5.exe no longer exists: " + settings.GamePath);
+        var list = installs.ToList();
+        if (saved is not null && !list.Any(i => SamePath(i.Path, saved)))
+            list.Insert(0, new(saved, "selected earlier"));
+
+        var choice = saved is not null
+            ? list.First(i => SamePath(i.Path, saved))
+            : list.FirstOrDefault(i => i.Source == "running") ?? list.FirstOrDefault();
+        SetInstalls(list, choice);
+
+        if (list.Count == 0)
+            AddLog("WARN", "GTA5.exe was not found automatically. Use Browse… in Setup.");
+        else if (saved is null && choice is not null)
+        {
+            if (SaveGame(choice.Path))
+                AddLog("OK", $"GTA5.exe selected automatically: {choice}." +
+                    (list.Count > 1 ? $" {list.Count} copies found; pick another in Setup if needed." : ""));
+        }
+        else
+            AddLog("OK", $"{list.Count} GTA5.exe location(s) known; using {saved}.");
+        UpdateSetup(collapseIfReady: false);
+    }
+
+    private void SetInstalls(IEnumerable<GameInstall> list, GameInstall? selected)
+    {
+        syncingGames = true;
+        try
+        {
+            model.Installs.Clear();
+            foreach (var install in list)
+                model.Installs.Add(install);
+            Games.SelectedItem = selected;
+        }
+        finally { syncingGames = false; }
+    }
+
+    private bool SaveGame(string path)
+    {
+        try
+        {
+            var next = settings with { GamePath = path };
+            local!.Save(next);
+            settings = next;
+            model.GamePath = path;
+            model.Refresh();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Show(Status.AttentionRequired, "Could not save the GTA5.exe path: " + ex.Message);
+            return false;
+        }
+    }
+
+    private void GameSelected(object sender, System.Windows.Controls.SelectionChangedEventArgs args)
+    {
+        if (syncingGames || Games.SelectedItem is not GameInstall install || SamePath(install.Path, settings.GamePath))
+            return;
+        if (SaveGame(install.Path))
+            AddLog("OK", "GTA5.exe selected: " + install);
+        UpdateSetup(collapseIfReady: false);
+    }
+
+    private async void FindGame(object sender, RoutedEventArgs args) => await Run(DetectGame);
+
+    private void AdapterTicked(object sender, RoutedEventArgs args) => UpdateSetup(collapseIfReady: false);
+
+    /// <summary>Summarises the setup and opens it whenever something still needs the user.</summary>
+    private void UpdateSetup(bool collapseIfReady)
+    {
+        if (model.Recovery)
+        {
+            model.SetupSummary = "Setup — locked until the network is restored";
+            model.SetupExpanded = false;
+            model.Refresh();
+            return;
+        }
+
+        var missing = new List<string>();
+        if (!File.Exists(settings.GamePath)) missing.Add("GTA5.exe");
+        if (!registered) missing.Add("hotkey");
+        if (model.Choices.Count == 0) missing.Add("network connection");
+        else if (model.Choices.Any(c => !c.Selected)) missing.Add("adapter selection");
+
+        model.SetupSummary = missing.Count == 0
+            ? $"Setup — ready · {model.Choices.Count} adapter(s) · {Path.GetFileName(Path.GetDirectoryName(settings.GamePath))}"
+            : "Setup — needs " + string.Join(", ", missing);
+        if (missing.Count > 0)
+            model.SetupExpanded = true;
+        else if (collapseIfReady)
+            model.SetupExpanded = false;
+        model.Refresh();
+    }
+
+    private static bool SamePath(string? a, string? b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
+            return false;
+        try { return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
     }
 
     private async Task CheckGame()
@@ -138,7 +311,22 @@ public partial class MainWindow : Window
         if (monitoring)
             return;
         monitoring = true;
-        try { model.GameStatus = await Task.Run(WindowsGame.Describe); }
+        try
+        {
+            var (description, running) = await Task.Run(() => (WindowsGame.Describe(), WindowsGame.RunningImagePath()));
+            if (running is null)
+                model.GameStatus = description;
+            else if (SamePath(running, settings.GamePath))
+                model.GameStatus = description + " (the selected copy)";
+            else
+            {
+                // Never retarget automatically: the user confirms which copy may be force-closed.
+                model.GameStatus = $"{description}, but from another folder: {running}. Pick it in Setup if it is yours.";
+                if (!model.Installs.Any(i => SamePath(i.Path, running)) && !model.Busy)
+                    SetInstalls(model.Installs.Append(new GameInstall(Path.GetFullPath(running), "running")).ToList(),
+                        Games.SelectedItem as GameInstall);
+            }
+        }
         catch (Exception ex) { model.GameStatus = "GTA status unavailable: " + ex.Message; }
         finally
         {
@@ -165,6 +353,7 @@ public partial class MainWindow : Window
             foreach (var entry in saved.Entries.Where(e => e.Step == Step.Attempting))
                 model.Uncertain.Add(new(entry.Id, $"Approve recovery of uncertain adapter: {entry.Name} ({entry.Id:B})"));
             model.NetworkStatus = "Network recovery is pending. Reconnect using Enable Network.";
+            UpdateSetup(collapseIfReady: false);
         }
         model.Refresh();
         return model.Recovery;
@@ -181,16 +370,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        try
-        {
-            var next = settings with { GamePath = dialog.FileName };
-            local!.Save(next);
-            settings = next;
-            model.GamePath = settings.GamePath;
-            model.Refresh();
-            AddLog("OK", "GTA5.exe saved: " + settings.GamePath);
-        }
-        catch (Exception ex) { Show(Status.AttentionRequired, ex.Message); }
+        if (!SaveGame(Path.GetFullPath(dialog.FileName)))
+            return;
+        var install = model.Installs.FirstOrDefault(i => SamePath(i.Path, settings.GamePath))
+            ?? new GameInstall(settings.GamePath, "selected manually");
+        SetInstalls(model.Installs.Contains(install) ? model.Installs.ToList() : model.Installs.Prepend(install).ToList(), install);
+        AddLog("OK", "GTA5.exe selected: " + settings.GamePath);
+        UpdateSetup(collapseIfReady: false);
     }
 
     private void SaveHotkey(object sender, RoutedEventArgs args)
@@ -209,6 +395,7 @@ public partial class MainWindow : Window
             local!.Save(next);
             settings = next;
             Show(Status.Ready, "Hotkey registered and saved.");
+            UpdateSetup(collapseIfReady: false);
         }
         catch (Exception ex)
         {
@@ -242,11 +429,13 @@ public partial class MainWindow : Window
         if (!registered || !File.Exists(settings.GamePath) || model.Choices.Count == 0 || model.Choices.Any(c => !c.Selected))
         {
             Show(Status.AttentionRequired, "Register a hotkey, choose GTA5.exe and select every listed routing adapter.");
+            UpdateSetup(collapseIfReady: false);
             return;
         }
 
         armedAdapters = model.Choices.Select(c => c.Id).ToArray();
         model.Armed = true;
+        model.SetupExpanded = false;
         Show(Status.Ready, $"Armed for one operation ({armedAdapters.Length} adapter(s)). Use the hotkey or CMM Save Quick Button.");
     }
 
@@ -346,6 +535,7 @@ public partial class MainWindow : Window
                 model.Steps.Add(new StepRow(s, name, "·", "waiting", "#6B7280"));
             operationName = template == RestoreSteps ? "Enable Network" : "Disconnect";
             model.Operation = $"{operationName} — in progress, started {DateTime.Now:HH:mm:ss}";
+            Tabs.SelectedIndex = 0;
         }
 
         var index = model.Steps.ToList().FindIndex(r => r.Stage == stage);
@@ -435,6 +625,9 @@ public partial class MainWindow : Window
             return;
         }
         AddLog("INFO", "CMM Guard closed.");
+        System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkChanged;
+        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= NetworkChanged;
+        networkSettle.Stop();
         timer.Stop();
         hotkey?.Dispose();
         local?.Dispose();

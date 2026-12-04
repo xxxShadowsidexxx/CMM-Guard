@@ -27,6 +27,8 @@ Before mutation, the app writes a journal with transaction ID, UTC timestamp, st
 
 A crash between request and confirmation leaves the affected adapter uncertain. Recovery restores confirmed disables in reverse order. For an uncertain adapter, Windows is checked first. If it is disabled, explicit user approval is required before enabling it. An adapter already enabled is reconciled without a write to Windows. `Planned` and `Restored` entries are skipped; the journal is removed only after reconciliation. No recovery request requires Internet access. The app never auto-restores after closing the game.
 
+Game discovery (`GameLocator`, with launcher-file parsers in `GameDiscovery`) only reads the single running GTA5 process image path, Rockstar Games and uninstall registry keys, Steam library and app manifests, Epic Games manifests and default folders. It accepts only existing files named exactly `GTA5.exe`. A saved path is never replaced automatically. A running copy from another folder is reported and listed, but the user has to select it.
+
 Process lookup checks for exactly one GTA5 process. The Windows layer opens a process handle, queries its image path, compares the full path and exact filename against the user's choice, and uses the same handle to terminate and wait up to five seconds for exit. Missing process, multiple matches, mismatched image and access denied have distinct outcomes.
 
 WMI enumeration and adapter verification have deadlines. A synchronous Windows provider call cannot safely be abandoned while it might still mutate an adapter. The UI remains responsive and shows a wait message, but operations remain locked until that call returns. An over-deadline mutation is treated as uncertain and cannot lead to game termination.

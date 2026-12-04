@@ -21,7 +21,10 @@ internal sealed record LogLine(string Time, string Level, string Message, string
 internal sealed class MainViewModel : INotifyPropertyChanged
 {
     public const int MaxLogLines = 2000;
-    public string Operation { get; set; } = "Idle";
+    public string Operation { get; set; } = "No operation has run in this session yet.";
+    public bool SetupExpanded { get; set; } = true;
+    public string SetupSummary { get; set; } = "Setup";
+    public ObservableCollection<GameInstall> Installs { get; } = [];
     public ObservableCollection<StepRow> Steps { get; } = [];
     public ObservableCollection<LogLine> Log { get; } = [];
     public int CompletedSteps => Steps.Count(s => s.Mark is "✓" or "–");

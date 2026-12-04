@@ -24,10 +24,11 @@ dotnet publish src\CMMGuard.Windows\CMMGuard.Windows.csproj -c Release -r win-x6
 
 Windows presents a UAC prompt because the application changes adapter state. Only approve it when launching a build you trust.
 
-1. Browse to the installed `GTA5.exe`.
-2. Save an available hotkey. The default is **Ctrl+Alt+F10**. If Windows rejects the combination, choose another.
-3. Refresh the adapters if your network changed. Review the list and explicitly select each candidate when several appear. Select **Arm**, then press the hotkey or click **CMM Save Quick Button**. Each arm allows one attempt.
-4. Use **Enable Network** after the operation or on the next launch. If the journal shows an uncertain disable, confirm the adapter's current administrative state before approving its recovery.
+1. On start, CMM Guard looks for `GTA5.exe` by itself: the running game, the Rockstar Games and installed-programs registry keys, Steam libraries (`libraryfolders.vdf`, app 271590), Epic Games manifests and common default folders. It only reads these records. If no valid copy is saved yet, it selects the running copy, or else the first copy found. Pick another one in **Setup**, select **Find** to search again, or use **Browse…**. A running GTA5.exe from another folder is reported but never retargeted automatically.
+2. The default hotkey is **Ctrl+Alt+F10**. If Windows rejects the combination, choose another in **Setup** and select **Save hotkey**.
+3. Routing adapters refresh automatically when Windows reports a network change. A single adapter is selected automatically. With several, tick each one yourself. If the adapters change while armed, CMM Guard disarms. **Setup** collapses when everything is ready and opens when something needs you.
+4. Select **Arm**, then press the hotkey or click **CMM Save Quick Button**. Each arm allows one attempt.
+5. **ENABLE NETWORK** appears when recovery is pending. If the journal shows an uncertain disable, confirm the adapter's current administrative state before approving its recovery.
 
 ## Manual recovery
 

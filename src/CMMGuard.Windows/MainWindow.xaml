@@ -1,27 +1,52 @@
 <Window x:Class="CMMGuard.Windows.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="CMM Guard" Width="820" Height="900" MinWidth="560" MinHeight="460"
-        Loaded="Initialize" Closing="ConfirmClose">
+        Title="CMM Guard" Width="600" Height="640" MinWidth="500" MinHeight="480"
+        FontSize="13" Loaded="Initialize" Closing="ConfirmClose">
   <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="Visible" />
     <Style TargetType="Button">
-      <Setter Property="Padding" Value="12,7" />
-      <Setter Property="Margin" Value="0,4,8,4" />
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="Margin" Value="0,2,6,2" />
     </Style>
     <Style TargetType="TextBlock">
       <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
+    <Style x:Key="Hint" TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="Foreground" Value="#6B7280" />
+      <Setter Property="FontSize" Value="11.5" />
+    </Style>
   </Window.Resources>
-  <ScrollViewer VerticalScrollBarVisibility="Auto">
-    <StackPanel Margin="24">
-      <TextBlock Text="CMM Guard" FontSize="26" FontWeight="SemiBold" />
-      <TextBlock Text="{Binding Status}" FontSize="18" Margin="0,8,0,2" />
-      <TextBlock Text="{Binding Detail}" AutomationProperties.LiveSetting="Polite" />
-      <TextBlock Text="{Binding NetworkStatus}" Margin="0,8,0,0" />
-      <TextBlock Text="{Binding GameStatus}" />
+
+  <Grid Margin="14,10,14,12">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" MinHeight="150" />
+    </Grid.RowDefinitions>
+
+    <!-- Status -->
+    <StackPanel>
+      <DockPanel>
+        <Border DockPanel.Dock="Right" Background="#EEF2FF" CornerRadius="10" Padding="10,2" VerticalAlignment="Center">
+          <TextBlock Text="{Binding Status}" FontWeight="SemiBold" Foreground="#3730A3" />
+        </Border>
+        <TextBlock Text="CMM Guard" FontSize="20" FontWeight="SemiBold" />
+      </DockPanel>
+      <TextBlock Text="{Binding Detail}" Margin="0,2,0,0" AutomationProperties.LiveSetting="Polite" />
+      <TextBlock Text="{Binding NetworkStatus}" Style="{StaticResource Hint}" Margin="0,4,0,0" />
+      <TextBlock Text="{Binding GameStatus}" Style="{StaticResource Hint}" />
+    </StackPanel>
+
+    <!-- Recovery: only shown while a journal is pending -->
+    <StackPanel Grid.Row="1" Visibility="{Binding Recovery, Converter={StaticResource Visible}}">
       <Button x:Name="RestoreButton" Content="_ENABLE NETWORK" Click="Restore"
-              Foreground="White" Background="#14634B" FontSize="20" FontWeight="Bold"
-              IsEnabled="{Binding CanRestore}" Margin="0,16,0,6" />
+              Foreground="White" Background="#14634B" FontSize="20" FontWeight="Bold" Padding="12,10"
+              IsEnabled="{Binding CanRestore}" Margin="0,10,0,4" />
       <ItemsControl ItemsSource="{Binding Uncertain}">
         <ItemsControl.ItemTemplate>
           <DataTemplate>
@@ -29,55 +54,84 @@
           </DataTemplate>
         </ItemsControl.ItemTemplate>
       </ItemsControl>
-      <Button Content="Windows _recovery instructions" Click="ManualRecovery" HorizontalAlignment="Left" />
-      <StackPanel IsEnabled="{Binding CanConfigure}">
-        <TextBlock Text="Installed GTA5.exe" FontWeight="SemiBold" Margin="0,12,0,0" />
-        <DockPanel>
-          <Button DockPanel.Dock="Right" Content="_Browse…" Click="Browse" Margin="8,4,0,4" />
-          <TextBox Text="{Binding GamePath, Mode=OneWay}" IsReadOnly="True" VerticalContentAlignment="Center" />
-        </DockPanel>
-        <TextBlock Text="Global hotkey" FontWeight="SemiBold" Margin="0,12,0,0" />
-        <WrapPanel VerticalAlignment="Center">
-          <CheckBox x:Name="Ctrl" Content="Ctrl" Margin="0,8,12,0" />
-          <CheckBox x:Name="Alt" Content="Alt" Margin="0,8,12,0" />
-          <CheckBox x:Name="Shift" Content="Shift" Margin="0,8,12,0" />
-          <ComboBox x:Name="Keys" Width="84" Margin="0,4,12,4" AutomationProperties.Name="Hotkey key" />
-          <Button Content="_Save hotkey" Click="SaveHotkey" />
-          <TextBlock Text="{Binding Hotkey}" VerticalAlignment="Center" />
-        </WrapPanel>
-        <DockPanel Margin="0,12,0,0">
-          <Button DockPanel.Dock="Right" Content="_Refresh adapters" Click="Refresh" Margin="8,0,0,0" />
-          <TextBlock Text="Review and select all listed routing adapters" FontWeight="SemiBold"
-                     VerticalAlignment="Center" />
-        </DockPanel>
-        <ItemsControl ItemsSource="{Binding Choices}">
-          <ItemsControl.ItemTemplate>
-            <DataTemplate>
-              <CheckBox IsChecked="{Binding Selected}" Content="{Binding Label}" Margin="0,4" />
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </StackPanel>
-      <TextBlock Margin="0,14,0,2"
-                 Text="Arming allows the shortcut to disable the selected adapters and force-close GTA5.exe. Other online apps may disconnect. GTA Online progress preservation is unverified." />
-      <WrapPanel>
-        <Button Content="{Binding ArmLabel}" IsEnabled="{Binding CanArm}" Click="ToggleArm" />
-        <Button Content="CMM Save _Quick Button" IsEnabled="{Binding CanTrigger}" Click="QuickTrigger" />
-      </WrapPanel>
+    </StackPanel>
 
-      <Border Margin="0,18,0,0" Padding="16,12" Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="6">
-        <StackPanel>
-          <TextBlock Text="Progress" FontSize="18" FontWeight="SemiBold" />
-          <TextBlock Text="{Binding Operation}" Margin="0,6,0,6" />
-          <ProgressBar Height="10" Maximum="{Binding Steps.Count, Mode=OneWay}" Value="{Binding CompletedSteps, Mode=OneWay}"
-                       Foreground="#16A34A" AutomationProperties.Name="Operation progress" />
-          <ItemsControl ItemsSource="{Binding Steps}" Margin="0,8,0,0" FontFamily="Consolas" FontSize="13">
+    <!-- Main actions -->
+    <DockPanel Grid.Row="2" Margin="0,10,0,0">
+      <Button DockPanel.Dock="Right" Content="_Recovery help" Click="ManualRecovery" Margin="6,2,0,2" />
+      <Button Content="{Binding ArmLabel}" IsEnabled="{Binding CanArm}" Click="ToggleArm" MinWidth="70" FontWeight="SemiBold" />
+      <Button Content="CMM Save _Quick Button" IsEnabled="{Binding CanTrigger}" Click="QuickTrigger" />
+      <TextBlock Text="{Binding Hotkey}" VerticalAlignment="Center" Foreground="#374151" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+    </DockPanel>
+    <TextBlock Grid.Row="3" Style="{StaticResource Hint}" Margin="0,2,0,0"
+               Text="Armed: the hotkey disables the selected adapters, then force-closes GTA5.exe. Other online apps may disconnect. GTA Online progress preservation is unverified." />
+
+    <!-- Setup -->
+    <Expander Grid.Row="4" Margin="0,8,0,0" IsExpanded="{Binding SetupExpanded, Mode=TwoWay}">
+      <Expander.Header>
+        <TextBlock Text="{Binding SetupSummary}" FontWeight="SemiBold" />
+      </Expander.Header>
+      <Grid Margin="4,6,0,0" IsEnabled="{Binding CanConfigure}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="72" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="GTA5.exe" VerticalAlignment="Center" />
+        <DockPanel Grid.Column="1">
+          <Button DockPanel.Dock="Right" Content="_Browse…" Click="Browse" Margin="6,2,0,2" />
+          <Button DockPanel.Dock="Right" Content="_Find" Click="FindGame" Margin="6,2,0,2"
+                  ToolTip="Search the running game, Rockstar, Steam and Epic records and default folders" />
+          <ComboBox x:Name="Games" ItemsSource="{Binding Installs}" SelectionChanged="GameSelected"
+                    VerticalContentAlignment="Center" AutomationProperties.Name="Installed GTA5.exe" />
+        </DockPanel>
+
+        <TextBlock Grid.Row="1" Text="Hotkey" VerticalAlignment="Center" />
+        <WrapPanel Grid.Row="1" Grid.Column="1" Margin="0,4,0,0">
+          <CheckBox x:Name="Ctrl" Content="Ctrl" Margin="0,0,10,0" VerticalAlignment="Center" />
+          <CheckBox x:Name="Alt" Content="Alt" Margin="0,0,10,0" VerticalAlignment="Center" />
+          <CheckBox x:Name="Shift" Content="Shift" Margin="0,0,10,0" VerticalAlignment="Center" />
+          <ComboBox x:Name="Keys" Width="70" Margin="0,2,8,2" AutomationProperties.Name="Hotkey key" />
+          <Button Content="_Save hotkey" Click="SaveHotkey" />
+        </WrapPanel>
+
+        <TextBlock Grid.Row="2" Text="Adapters" VerticalAlignment="Top" Margin="0,8,0,0" />
+        <DockPanel Grid.Row="2" Grid.Column="1" Margin="0,4,0,0">
+          <Button DockPanel.Dock="Right" Content="Re_fresh" Click="Refresh" Margin="6,2,0,2" VerticalAlignment="Top" />
+          <ItemsControl ItemsSource="{Binding Choices}" VerticalAlignment="Center">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <CheckBox IsChecked="{Binding Selected}" Content="{Binding Label}" Margin="0,3" Click="AdapterTicked" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </DockPanel>
+        <TextBlock Grid.Row="3" Grid.Column="1" Style="{StaticResource Hint}"
+                   Text="Adapters refresh automatically when Windows reports a network change. With several adapters, tick each one yourself." />
+      </Grid>
+    </Expander>
+
+    <!-- Progress and Log -->
+    <TabControl x:Name="Tabs" Grid.Row="5" Margin="0,10,0,0">
+      <TabItem Header="Progress">
+        <StackPanel Margin="8,6">
+          <TextBlock Text="{Binding Operation}" />
+          <ProgressBar Height="8" Margin="0,6,0,6" Maximum="{Binding Steps.Count, Mode=OneWay}"
+                       Value="{Binding CompletedSteps, Mode=OneWay}" Foreground="#16A34A"
+                       AutomationProperties.Name="Operation progress" />
+          <ItemsControl ItemsSource="{Binding Steps}" FontFamily="Consolas" FontSize="12.5">
             <ItemsControl.ItemTemplate>
               <DataTemplate>
                 <Grid Margin="0,1">
                   <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="22" />
-                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="18" />
+                    <ColumnDefinition Width="130" />
                     <ColumnDefinition Width="*" />
                   </Grid.ColumnDefinitions>
                   <TextBlock Text="{Binding Mark}" Foreground="{Binding Color}" FontWeight="Bold" />
@@ -87,39 +141,24 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <TextBlock Text="No operation has run in this session yet." Foreground="#6B7280" Margin="0,6,0,0">
-            <TextBlock.Style>
-              <Style TargetType="TextBlock">
-                <Setter Property="TextWrapping" Value="Wrap" />
-                <Setter Property="Visibility" Value="Collapsed" />
-                <Style.Triggers>
-                  <DataTrigger Binding="{Binding Steps.Count}" Value="0">
-                    <Setter Property="Visibility" Value="Visible" />
-                  </DataTrigger>
-                </Style.Triggers>
-              </Style>
-            </TextBlock.Style>
-          </TextBlock>
         </StackPanel>
-      </Border>
-
-      <Border Margin="0,14,0,0" Padding="16,12" Background="#111827" CornerRadius="6">
-        <StackPanel>
-          <DockPanel>
-            <Button DockPanel.Dock="Right" Content="C_lear" Click="ClearLog" Margin="8,0,0,0" Padding="10,3" />
-            <Button DockPanel.Dock="Right" Content="_Copy log" Click="CopyLog" Margin="8,0,0,0" Padding="10,3" />
-            <TextBlock Text="Log" FontSize="18" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center" />
-          </DockPanel>
-          <ListBox x:Name="LogList" ItemsSource="{Binding Log}" Height="260" Margin="0,8,0,0"
-                   Background="#111827" BorderThickness="0" FontFamily="Consolas" FontSize="12.5"
+      </TabItem>
+      <TabItem Header="Log">
+        <DockPanel Background="#111827">
+          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="6,2">
+            <Button Content="_Copy log" Click="CopyLog" Padding="8,2" />
+            <Button Content="C_lear" Click="ClearLog" Padding="8,2" Margin="0,2" />
+          </StackPanel>
+          <ListBox x:Name="LogList" ItemsSource="{Binding Log}" Margin="4,4,4,0"
+                   Background="#111827" BorderThickness="0" FontFamily="Consolas" FontSize="12"
                    SelectionMode="Extended" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                    VirtualizingPanel.ScrollUnit="Pixel" AutomationProperties.Name="Operation log">
             <ListBox.ItemTemplate>
               <DataTemplate>
                 <Grid>
                   <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="68" />
-                    <ColumnDefinition Width="56" />
+                    <ColumnDefinition Width="62" />
+                    <ColumnDefinition Width="48" />
                     <ColumnDefinition Width="*" />
                   </Grid.ColumnDefinitions>
                   <TextBlock Text="{Binding Time}" Foreground="#9CA3AF" />
@@ -129,8 +168,8 @@
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
-        </StackPanel>
-      </Border>
-    </StackPanel>
-  </ScrollViewer>
+        </DockPanel>
+      </TabItem>
+    </TabControl>
+  </Grid>
 </Window>

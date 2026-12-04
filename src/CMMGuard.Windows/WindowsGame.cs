@@ -29,6 +29,28 @@ internal sealed class WindowsGame : IGame
         }
     }
 
+    /// <summary>Image path of the single running GTA5 process, or null when none or several run.</summary>
+    public static string? RunningImagePath()
+    {
+        var processes = Process.GetProcessesByName("GTA5");
+        try
+        {
+            if (processes.Length != 1)
+                return null;
+            using var handle = OpenProcess(0x00001000, false, processes[0].Id); // Query limited information only.
+            if (handle.IsInvalid)
+                return null;
+            var path = new StringBuilder(32768);
+            var length = path.Capacity;
+            return QueryFullProcessImageName(handle, 0, path, ref length) ? path.ToString() : null;
+        }
+        finally
+        {
+            foreach (var process in processes)
+                process.Dispose();
+        }
+    }
+
     public GameResult Close(string imagePath)
     {
         var processes = Process.GetProcessesByName("GTA5");
