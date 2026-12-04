@@ -20,6 +20,7 @@ internal sealed class MainViewModel : INotifyPropertyChanged
     public bool Recovery { get; set; }
     public bool Armed { get; set; }
     public bool Available { get; set; }
+    public bool CanDiagnose => !Busy;
     public bool CanRestore => !Busy && Recovery && Available;
     public bool CanConfigure => !Busy && !Armed && !Recovery && Available;
     public bool CanArm => !Busy && !Recovery && Available;
