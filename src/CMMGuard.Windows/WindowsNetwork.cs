@@ -67,9 +67,8 @@ internal sealed class WindowsNetwork(EventLog log) : INetwork
         catch (Exception ex)
         {
             Failure("InvokeMethodFailed", $"Win32_NetworkAdapter.{method} invocation or result handling failed.", ex);
-            throw;
+            throw new InvalidOperationException($"Windows WMI {method} failed. Review Event Log for the provider result.", ex);
         }
-
     }
 
     internal void CheckBinding(Guid id)

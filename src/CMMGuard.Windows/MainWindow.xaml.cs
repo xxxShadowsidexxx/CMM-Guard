@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Security.Principal;
 using System.Windows;
 using System.Windows.Interop;
@@ -42,7 +43,7 @@ public partial class MainWindow : Window
         {
             RecordPermissions();
             if (storageFailure is not null)
-                throw storageFailure;
+                ExceptionDispatchInfo.Capture(storageFailure).Throw();
             journal = new FileJournal(local!.PathFor("restore.json"));
             guard = new Guard(network, new WindowsGame(log), journal,
                 report => _ = Dispatcher.BeginInvoke(() => Show(report.Status, report.Message)), log);
@@ -274,9 +275,9 @@ public partial class MainWindow : Window
         finally
         {
             model.Hotkey = registered
-            ? "Active: " + (candidate.Ctrl ? "Ctrl+" : "") + (candidate.Alt ? "Alt+" : "") +
-                (candidate.Shift ? "Shift+" : "") + candidate.Key
-            : "No hotkey registered";
+                ? "Active: " + (candidate.Ctrl ? "Ctrl+" : "") + (candidate.Alt ? "Alt+" : "") +
+                    (candidate.Shift ? "Shift+" : "") + candidate.Key
+                : "No hotkey registered";
             model.Refresh();
         }
         return registered;
@@ -426,6 +427,7 @@ public partial class MainWindow : Window
 
     private async Task FinishShutdown()
     {
+        await Dispatcher.Yield(DispatcherPriority.Background);
         try { await log.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2)); }
         catch (TimeoutException) { }
         local?.Dispose();

@@ -151,7 +151,7 @@ public sealed class EventLog : IAsyncDisposable
         if (Interlocked.CompareExchange(ref storageError, "File logging is unavailable. The live log remains available.", null) is not null)
             return;
         Publish(new(DateTimeOffset.UtcNow, Severity.Error, "Logging", null, "FileWriteFailed",
-            StorageError!, error.ToString()), persist: false);
+            $"{StorageError} [{error.GetType().Name}; HRESULT 0x{error.HResult:X8}]", error.ToString()), persist: false);
     }
 
     private static void RejectReparsePoint(string path)
