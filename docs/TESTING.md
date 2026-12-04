@@ -2,7 +2,9 @@
 
 ## Automated
 
-Run `dotnet test CMMGuard.slnx -c Release`. Core tests use fake Windows interfaces and a real temporary journal file. They cover IPv4/IPv6 and VPN split-default selection, unknown interfaces, changed routing, journal-before-mutation sequencing, partial disables, crash uncertainty, retries, concurrent triggers, a missing game, access denied and corrupt journal handling. The Windows GitHub Actions workflow restores packages, builds WPF and runs the same tests without administrator rights or credentials. These tests do not alter real adapters or exercise Windows UI and WMI.
+Run `dotnet test CMMGuard.slnx -c Release`. Core tests use fake Windows interfaces and a real temporary journal file. They cover IPv4/IPv6 and VPN split-default selection, unknown interfaces, changed routing, journal-before-mutation sequencing, partial disables, crash uncertainty, retries, concurrent triggers, a missing game, access denied and corrupt journal handling. The Windows GitHub Actions workflow restores packages, builds WPF, and runs the same tests. It also runs a separate read-only probe on the runner's default-route interfaces to check WMI discovery, keyed binding, and IP Helper administrative state. The probe never requests a network change or accesses GTA.
+
+The I225-V regression simulates the reported `InvalidOperationException` after journaling, verifies that GTA is untouched, and checks that Enable Network reconciles an already-enabled adapter without calling enable. Other unit tests cover partial and pre-invocation failures, lost or stale hotkey registrations, file-logging failure, redaction, bounded history, and recovery after interruption.
 
 ## Manual Windows validation
 
@@ -16,3 +18,12 @@ Use Windows 10/11 with the .NET 10 SDK, local console access and a disposable VM
 6. Simulate permission errors or remove a controllable adapter during recovery. Verify failures are visible and the journal remains until recovery succeeds. Restart with a malformed journal in a disposable VM to verify the app fails closed and offers access to the manual instructions.
 
 Fullscreen hotkey behavior, UAC, actual route discovery and administrative changes, and real process termination all require this interactive Windows validation.
+
+## v0.2 adapter failure and Event Log
+
+1. On a disposable Windows 10/11 VM or a PC with local console access, keep the manual recovery instructions available offline. Do not attempt a real disable over your only remote connection. Run `Get-NetAdapter -IncludeHidden | Format-Table Name, InterfaceGuid, Status, AdminStatus` and `Get-NetRoute` before the test.
+2. With GTA closed and its installed path configured, run **Diagnostic Check**. Set the log filter to **Debug**. Verify that WMI route discovery, IP Helper state, the keyed WMI binding and last hotkey-registration result are shown.
+3. Arm and trigger through the Quick Button, then repeat via the hotkey after restoring. Check for `JournalPersisted`, `DisableRequested`, the provider code, `DisableVerified`, and then `GameLookup`. An absent game must produce `GameMissing`. Compare administrative state and routes in PowerShell before and after **Enable Network**.
+4. If the Intel I225-V fails, expand the relevant error and retain the operation ID, failing method, stack, HRESULT, any WMI/Win32 status and independently observed adapter state. If it is already enabled, use Enable Network without approving the uncertain adapter. Verify the journal is reconciled and there is no `RestoreVerified` or enable API call for that adapter.
+5. Scroll away from the latest event, run another check and verify that the panel keeps its scroll position. Exercise the severity filter, Clear View, Copy Log and Export Log. Confirm default exports omit machine-private details and that clearing the view preserves saved daily logs and recovery data.
+6. Restart after an interrupted request, then test confirmed and explicitly approved uncertain recovery. Repeat with GTA fullscreen only after confirming the network recovery path in the disposable setup.

@@ -78,6 +78,69 @@ public sealed class GuardTests
     }
 
     [Fact]
+    public async Task I225VReportedExceptionReconcilesWithoutEnablingAnAlreadyEnabledAdapter()
+    {
+        using var directory = new LogDirectory();
+        await using var log = new EventLog(() => directory.Path);
+        var fixture = new Fixture("Intel(R) Ethernet Controller (3) I225-V", primaryIndex: 14);
+        fixture.Network.Routes.RemoveAll(r => r.Index == 2);
+        fixture.Network.OnChange = (_, _) =>
+            throw new InvalidOperationException("Operation is not valid due to the current state of the object.");
+
+        await fixture.NewGuard(log).DisconnectAsync([fixture.Primary], ImagePath);
+
+        Assert.Equal(Step.Attempting, Assert.Single(fixture.Store.Value!.Entries).Step);
+        Assert.True(fixture.Network.Read(fixture.Primary).Enabled);
+        Assert.DoesNotContain("close", fixture.Events);
+        var stages = log.Snapshot();
+        var persisted = Assert.Single(stages, e => e.Step == "JournalPersisted");
+        var failed = Assert.Single(stages, e => e.Step == "DisableApiFailed");
+        Assert.NotNull(persisted.Operation);
+        Assert.Equal(persisted.Operation, failed.Operation);
+        Assert.Contains("System.InvalidOperationException", failed.Detail);
+        Assert.Contains(nameof(I225VReportedExceptionReconcilesWithoutEnablingAnAlreadyEnabledAdapter), failed.Detail);
+        Assert.DoesNotContain(stages, e => e.Step == "DisableVerified");
+
+        await fixture.NewGuard(log).RestoreAsync(new HashSet<Guid>());
+
+        Assert.Null(fixture.Store.Value);
+        Assert.DoesNotContain("enable:14", fixture.Events);
+        Assert.Contains("already enabled", fixture.Reports.Last().Message);
+        Assert.Contains(log.Snapshot(), e => e.Step == "AlreadyEnabled" && e.Operation == persisted.Operation);
+        Assert.DoesNotContain(log.Snapshot(), e => e.Step == "RestoreVerified");
+    }
+
+    [Fact]
+    public async Task DefinitivePreInvocationFailureLeavesNoRecoveryWhenNothingChanged()
+    {
+        var fixture = new Fixture();
+        fixture.Network.OnChange = (_, _) =>
+            throw new AdapterRequestNotSentException("Unable to bind adapter.");
+        await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
+        Assert.Null(fixture.Store.Value);
+        Assert.True(fixture.Network.Read(fixture.Primary).Enabled);
+        Assert.DoesNotContain("close", fixture.Events);
+        Assert.Equal(Status.AttentionRequired, fixture.Reports.Last().Status);
+    }
+
+    [Fact]
+    public async Task DefinitivePreInvocationFailurePreservesEarlierConfirmedDisable()
+    {
+        var fixture = new Fixture();
+        fixture.Network.OnChange = (id, enable) =>
+        {
+            if (id == fixture.Secondary && !enable)
+                throw new AdapterRequestNotSentException("Unable to bind second adapter.");
+        };
+        await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
+        Assert.Equal([Step.Disabled, Step.Planned], fixture.Store.Value!.Entries.Select(e => e.Step));
+        await fixture.Guard.RestoreAsync(new HashSet<Guid>());
+        Assert.Contains("enable:1", fixture.Events);
+        Assert.DoesNotContain("enable:2", fixture.Events);
+        Assert.DoesNotContain("close", fixture.Events);
+    }
+
+    [Fact]
     public async Task UncertainDisableRequiresExplicitRecoveryApproval()
     {
         var fixture = new Fixture();
@@ -210,23 +273,24 @@ public sealed class GuardTests
         public MemoryJournal Store { get; }
         public Guard Guard { get; }
 
-        public Fixture()
+        public Fixture(string primaryName = "Ethernet", uint primaryIndex = 1)
         {
             Network = new FakeNetwork(Events, [
-                new(Primary, 1, "Ethernet", true), new(Secondary, 2, "VPN", true),
+                new(Primary, primaryIndex, primaryName, true), new(Secondary, 2, "VPN", true),
                 new(Guid.NewGuid(), 3, "Already disabled", false), new(Guid.NewGuid(), 4, "Local only", true)]);
+            Network.Routes.Add(new(primaryIndex, "0.0.0.0/0"));
             Game = new(Events);
             Store = new(Events);
             Guard = NewGuard();
         }
 
-        public Guard NewGuard() => new(Network, Game, Store, Reports.Add);
+        public Guard NewGuard(EventLog? log = null) => new(Network, Game, Store, Reports.Add, log, TimeSpan.Zero);
     }
 
     private sealed class FakeNetwork(List<string> events, Adapter[] adapters) : INetwork
     {
         public Action<Guid, bool>? OnChange { get; set; }
-        public List<Route> Routes { get; } = [new(1, "0.0.0.0/0"), new(2, "::/0")];
+        public List<Route> Routes { get; } = [new(2, "::/0")];
         public NetworkSnapshot Snapshot() => new(adapters.ToArray(), Routes.ToArray());
         public Adapter Read(Guid id) => adapters.Single(a => a.Id == id);
         public void Change(Guid id, bool enabled)

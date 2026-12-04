@@ -22,6 +22,14 @@ Windows presents a UAC prompt because the application changes adapter state. Onl
 3. Refresh the adapters if your network changed. Review the list and explicitly select each candidate when several appear. Select **Arm**, then press the hotkey or click **CMM Save Quick Button**. Each arm allows one attempt.
 4. Use **Enable Network** after the operation or on the next launch. If the journal shows an uncertain disable, confirm the adapter's current administrative state before approving its recovery.
 
+## Event Log and diagnostics
+
+The main window shows the latest 1,000 events. Select **Debug** to include WMI queries, GUID binding, native status checks and route verification. Select an event and expand **Selected event details** for its full exception stack. **Diagnostic Check** reads adapter state and routes, checks keyed WMI binding for routing adapters, and reports the current privilege and last hotkey registration result. It can run when an operation needs attention.
+
+**Copy Log** and **Export Log** use the current view and redact diagnostic details by default. Keep **Include private diagnostic details** clear when sharing logs publicly. Enable it only when you intend to share full traces and local metadata. **Clear View** leaves saved logs and recovery data intact. Local daily JSON-line logs are stored under `%ProgramData%\CMMGuard\logs`, with 4 MiB rotation and 14-day retention on startup. If file logging fails, the live log remains available. Older v0.1 `operations.jsonl` files remain in the data directory.
+
+To reproduce the diagnostic scenario without GTA running, configure its installed path and close the game before arming in a safe Windows setup. Use **Diagnostic Check** to collect read-only evidence before trying the actual adapter operation. See the [Windows v0.2 checklist](docs/TESTING.md#v02-adapter-failure-and-event-log).
+
 ## Manual recovery
 
 If the application is unavailable, open **Run** with Win+R, enter `ncpa.cpl`, and choose **Enable** on the affected adapter. You can also use an elevated PowerShell. Identify the adapter by its GUID in `%ProgramData%\CMMGuard\restore.json` before using its exact name.
@@ -34,7 +42,7 @@ if ($adapter.Count -ne 1) { throw 'Expected exactly one adapter for the recorded
 $adapter | Enable-NetAdapter -Confirm
 ```
 
-Repeat only for adapters you confirmed CMM Guard disabled. Journal entries with `Step` 2 are confirmed disables. Step 1 is uncertain and requires your judgment. Steps 0 and 3 need no action. Restart CMM Guard and select **Enable Network** to reconcile the journal if it is readable. If a journal is corrupt, keep a copy for diagnosis and move it out of the CMMGuard folder only after completing manual recovery. The folder and `operations.jsonl` require administrator access.
+Repeat only for adapters you confirmed CMM Guard disabled. Journal entries with `Step` 2 are confirmed disables. Step 1 is uncertain and requires your judgment. Steps 0 and 3 need no action. Restart CMM Guard and select **Enable Network** to reconcile the journal if it is readable. If a journal is corrupt, keep a copy for diagnosis and move it out of the CMMGuard folder only after completing manual recovery. The recovery journal and local log folder require administrator access.
 
 If the WMI provider is slow, keep the application open until it reports the outcome. If an adapter is missing, reconnect it before retrying. If GTA access or image verification fails, the network journal remains available for recovery.
 
