@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CMMGuard.Core/CMMGuard.Core.csproj" />
+    <Project Path="src/CMMGuard.Windows/CMMGuard.Windows.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CMMGuard.Tests/CMMGuard.Tests.csproj" />
+    <Project Path="tests/CMMGuard.Windows.Probe/CMMGuard.Windows.Probe.csproj" />
+  </Folder>
+</Solution>
