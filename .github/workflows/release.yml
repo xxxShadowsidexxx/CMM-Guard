@@ -1,0 +1,90 @@
+name: Package and release CMM Guard
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cmmguard-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-2025
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Validate release version
+        id: version
+        shell: pwsh
+        run: |
+          [xml]$project = Get-Content src/CMMGuard.Windows/CMMGuard.Windows.csproj
+          $version = $project.Project.PropertyGroup.Version
+          if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw "Expected a stable three-part project version."
+          }
+          $tag = "v$version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) {
+            throw "The pushed tag must match the application version $tag."
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+      - run: dotnet restore CMMGuard.slnx
+      - run: dotnet build CMMGuard.slnx -c Release --no-restore
+      - run: dotnet test CMMGuard.slnx -c Release --no-build
+      - name: Read-only Windows adapter diagnostics
+        run: dotnet run --project tests/CMMGuard.Windows.Probe -c Release --no-build
+      - name: Publish and validate the Windows x64 distribution
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: ./scripts/package-windows.ps1 -Version ($env:RELEASE_TAG.Substring(1))
+      - uses: actions/upload-artifact@v6
+        with:
+          name: CMMGuard-${{ steps.version.outputs.tag }}-win-x64
+          path: artifacts/distribution/*
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the tag is on main
+        run: git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/download-artifact@v7
+        with:
+          name: CMMGuard-${{ needs.package.outputs.tag }}-win-x64
+          path: distribution
+      - name: Verify the assets and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.package.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --json isDraft >/dev/null 2>&1; then
+            echo "A release for $RELEASE_TAG already exists." >&2
+            exit 1
+          fi
+          base="CMMGuard-$RELEASE_TAG-win-x64"
+          (cd distribution && sha256sum --strict -c SHA256SUMS.txt)
+          gh release create "$RELEASE_TAG" \
+            "distribution/$base.exe" "distribution/$base.zip" "distribution/SHA256SUMS.txt" \
+            --verify-tag --title "CMM Guard $RELEASE_TAG" --notes-file docs/RELEASE_NOTES.md

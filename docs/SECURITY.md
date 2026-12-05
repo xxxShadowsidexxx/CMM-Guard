@@ -14,8 +14,8 @@ Build on Windows with the chosen .NET 10 SDK and retain the commit ID, SDK versi
 
 ```powershell
 dotnet publish src/CMMGuard.Windows -c Release -r win-x64 --self-contained false -o .\artifacts\publish
-signtool sign /sha1 CERTIFICATE_THUMBPRINT /fd SHA256 /tr YOUR_CA_TIMESTAMP_URL /td SHA256 .\artifacts\publish\CMMGuard.Windows.exe
-signtool verify /pa .\artifacts\publish\CMMGuard.Windows.exe
+signtool sign /sha1 CERTIFICATE_THUMBPRINT /fd SHA256 /tr YOUR_CA_TIMESTAMP_URL /td SHA256 .\artifacts\publish\CMMGuard.exe
+signtool verify /pa .\artifacts\publish\CMMGuard.exe
 Compress-Archive -Path .\artifacts\publish\* -DestinationPath .\artifacts\CMMGuard-win-x64.zip
 Get-FileHash .\artifacts\CMMGuard-win-x64.zip -Algorithm SHA256
 ```

@@ -4,7 +4,13 @@ CMM Guard is a local Windows 10/11 tool. Once armed, it disables the network ada
 
 Disabling an adapter can interrupt VPNs and other applications. GTA Online challenge progress preservation is unverified. The old P2P experiment remains on the historical `feature/p2p-spike` branch.
 
-## Build and run
+## Download and run
+
+Download the standalone Windows 10/11 x64 executable or its ZIP from [GitHub Releases](https://github.com/xxxShadowsidexxx/CMM-Guard/releases). Verify the download against `SHA256SUMS.txt`, launch the executable, and approve UAC. The executable includes .NET. A separate .NET runtime, SDK or Visual Studio installation is unnecessary. The executable is unsigned and may trigger Microsoft Defender SmartScreen. Keep Windows security checks enabled.
+
+Settings and the recovery journal are stored in `%ProgramData%\CMMGuard`. Keep this folder when upgrading.
+
+## Build from source
 
 Install the .NET 10 SDK on a supported Windows 10/11 system. Use a Windows account that can approve elevation.
 
@@ -12,14 +18,15 @@ Install the .NET 10 SDK on a supported Windows 10/11 system. Use a Windows accou
 dotnet restore CMMGuard.slnx
 dotnet build CMMGuard.slnx -c Release --no-restore
 dotnet test CMMGuard.slnx -c Release --no-build
-Start-Process .\src\CMMGuard.Windows\bin\Release\net10.0-windows\CMMGuard.Windows.exe
+Start-Process .\src\CMMGuard.Windows\bin\Release\net10.0-windows\CMMGuard.exe
 ```
 
-To produce one standalone `CMMGuard.Windows.exe` that runs without an installed .NET runtime:
+To produce one standalone `CMMGuard.exe` that runs without an installed .NET runtime:
 
 ```powershell
 dotnet publish src\CMMGuard.Windows\CMMGuard.Windows.csproj -c Release -r win-x64 --self-contained true `
-  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish\win-x64
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
+  -p:DebugType=none -p:DebugSymbols=false -p:PublishTrimmed=false -o publish\win-x64
 ```
 
 Windows presents a UAC prompt because the application changes adapter state. Only approve it when launching a build you trust.
