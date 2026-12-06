@@ -6,7 +6,7 @@ You are implementing the **new approved product direction** in this repository. 
 Build a real, compile-ready **Windows 10/11 C# application** used by **one consenting user on their own computer**. When the user presses their chosen global hotkey while GTA V is fullscreen, the app performs **ordered local actions**:
 1. Disable **only the active network adapter(s) that currently provide Internet routing**, and confirm/record the actual result.
 2. **Only after the adapter-disable attempt completes**, force-close the process named `GTA5.exe` if it is running.
-3. Display a very prominent **ENABLE NETWORK** control. On activation, restore **exactly the adapters the app disabled**, without touching adapters that were disabled beforehand.
+3. Start the ten-second recovery countdown after verifying game exit. Restore the recorded adapters automatically, or offer **Enable Network** if game exit or adapter restoration cannot be verified.
 
 Each player runs the app independently and presses their own hotkey. **No networking between app instances. No P2P, rooms, master, passwords, accounts, remote commands, signaling, STUN, telemetry, backend server, or multiplayer synchronization.** Ignore the earlier P2P spike (preserved in a separate branch/PR as historical experiment). We want a dependable local Windows tool, not a way to evade security controls. Do not promise GTA Online progress preservation.
 
@@ -24,11 +24,11 @@ Each player runs the app independently and presses their own hotkey. **No networ
 
 ## Required UX
 - Clearly display GTA process status, connectivity state, selected hotkey, adapter(s) that will be affected, and last operation/error.
-- User configures and persists a global hotkey. Default should be safely non-conflicting (propose Ctrl+Alt+F10, but handle inability to register and allow rebinding). Detect through `RegisterHotKey`; do **not** implement a low-level keyboard hook or keylogger. *(Amended 2026-12-04 by the owner: while armed, a passive Raw Input `RIDEV_INPUTSINK` fallback that matches only the configured chord is allowed, because GTA V suppresses `RegisterHotKey` while focused. See AGENTS.md.)*
-- Simple primary **CMM Save Quick Button** for user-triggered local action, with optional brief confirmation in the UI for manual clicking; hotkey should trigger directly once app is armed. Include an explicit Arm/Disarm control and clear warnings about the effect.
+- User configures and persists a global hotkey. Default should be safely non-conflicting (propose Ctrl+Alt+F10, but handle inability to register and allow rebinding). Detect through `RegisterHotKey`; do **not** implement a low-level keyboard hook or keylogger. *(Amended 2026-12-04 by the owner: in Ready, a passive Raw Input `RIDEV_INPUTSINK` fallback that matches only the configured chord is allowed, because GTA V suppresses `RegisterHotKey` while focused. See AGENTS.md.)*
+- Automatically enter Ready whenever a valid hotkey, game installation, and reviewed routing adapters are available and no operation is pending. The configured hotkey triggers the operation.
 - After disconnection, **ENABLE NETWORK** must be dominant and keyboard-accessible; it operates locally while offline.
-- Do not silently auto-restore immediately after process termination; manual restoration is the default.
-- Display a clear status progression: Ready → Disconnecting → Closing GTA → Offline / Attention Required → Restoring → Ready.
+- Wait ten seconds from confirmed process exit before automatic restoration. Failed or uncertain exit requires explicit recovery.
+- Display Ready → Disconnecting → Closing Game → Recovery Countdown → Restoring → Ready. Use Not Ready for missing prerequisites and Recovery Required when recovery needs the user.
 - Do not freeze the WPF UI; long-running OS operations are async, bounded by timeout, logged and cancellation-safe where feasible.
 - Enforce single-operation-at-a-time (no double-trigger races). Handle already-disconnected, missing-process, permission errors, and partial success with actionable messages.
 - Optional system tray is a later enhancement; do not make it a dependency for MVP.
@@ -56,12 +56,12 @@ Each player runs the app independently and presses their own hotkey. **No networ
 3. Implement/test routing-based adapter discovery and explicit user selection when ambiguous.
 4. Implement restore manifest, recovery on restart, elevation flow and disable/enable operations.
 5. Implement exact process discovery/termination and ordered state machine with fail-closed behavior.
-6. Implement global configurable hotkey + Arm/Disarm and prominent Enable Network UI.
+6. Implement configurable global hotkeys, automatic readiness and prominent Enable Network UI.
 7. Add unit tests and Windows CI, update docs.
 8. Build and execute tests in an actual Windows environment if available. If Windows build is not available, say so plainly, use static checks available, and provide exact commands for me to run. **Do not mark untested components as tested.**
 
 ## Acceptance criteria
-- Windows user can start the app, see exactly which Internet adapter would be disabled, set a hotkey, arm, and trigger while GTA is focused fullscreen.
+- Windows user can start the app, see exactly which Internet adapter would be disabled, set a hotkey and trigger while GTA is focused fullscreen.
 - Trigger sequence calls network disable first and waits for outcome, then terminates GTA only on successful disconnection.
 - A disconnected app exposes Enable Network immediately and restores only its own changes.
 - Unexpected restart still offers recovery.

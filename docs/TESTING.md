@@ -1,30 +1,29 @@
-# Testing
+# Testing CMM Guard
 
-## Automated
+## Automated verification
 
-Run `dotnet test CMMGuard.slnx -c Release`. Core tests use fake Windows interfaces and a real temporary journal file. They cover IPv4/IPv6 and VPN split-default selection, unknown interfaces, changed routing, journal-before-mutation sequencing, partial disables, crash uncertainty, retries, concurrent triggers, a missing game, access denied and corrupt journal handling. They also check per-stage Progress reporting and that a failure is attributed to its stage, and they parse Steam `libraryfolders.vdf`/appmanifest and Epic manifests for game discovery. The Windows GitHub Actions workflow restores packages, builds WPF, and runs the same tests. It also runs a separate read-only probe on the runner's default-route interfaces to check WMI discovery, keyed binding, and IP Helper administrative state. The probe never requests a network change or accesses GTA.
+Run on Windows with .NET 10:
 
-The I225-V regression simulates the reported `InvalidOperationException` after journaling, verifies that GTA is untouched, and checks that Enable Network reconciles an already-enabled adapter without calling enable. Other unit tests cover partial and pre-invocation failures, lost or stale hotkey registrations, Raw Input chord matching (exact modifiers, one fire per press) and duplicate suppression across both hotkey paths, redaction, the in-memory log bound that keeps errors, and recovery after interruption.
+```powershell
+dotnet restore CMMGuard.slnx
+dotnet build CMMGuard.slnx -c Release --no-restore
+dotnet test CMMGuard.slnx -c Release --no-build
+dotnet run --project tests/CMMGuard.Windows.Probe -c Release --no-build
+```
 
-## Manual Windows validation
+The solution retains the routing, recovery journal, hotkey, diagnostics, and GTA installation discovery tests. The v0.3 tests cover readiness changes, shortcut rollback, a game exiting independently, bounded termination retries, continued disconnection on an uncertain or failed exit, manual restoration, and restart or shutdown recovery. A fake monotonic clock verifies no restoration before the ten-second deadline, expiry, early recovery and the single-operation gate. The source-level UI test verifies that the obsolete controls are absent. GTA discovery tests with Windows paths should be run on Windows.
 
-Use Windows 10/11 with the .NET 10 SDK, local console access and a disposable VM or a PC whose network can safely be interrupted. Keep the [manual recovery steps](../README.md#manual-recovery) available offline.
+Windows CI runs the unit suite, a read-only WMI/IP Helper adapter probe, and release packaging checks. The package job validates the single-file x64 PE, assembly and product versions, UAC, ZIP extraction and checksums. No CI test modifies an adapter or interacts with a real GTA process.
 
-1. Build and launch using the README. With no saved settings, verify GTA5.exe is found automatically for Steam, Rockstar and Epic installs and that Setup collapses once ready. Toggle Wi-Fi or a VPN and verify the adapter list refreshes by itself and an armed session disarms. Reject UAC once, then approve it. Verify the app starts disarmed, shows GTA status, lists expected routes, and can restart from its protected data directory.
-2. Compare the IPv4, IPv6 and VPN routing adapters with `Get-NetRoute` and `Get-NetAdapter -IncludeHidden`. Test with Ethernet and Wi-Fi, then with a VPN. Verify an unreviewed route blocks the operation and a local-only or pre-disabled adapter is never changed.
-3. Register a conflicting hotkey with another app. Verify CMM Guard reports the conflict, accepts another combination and remembers it after restarting. Verify the shortcut does nothing while disarmed. With the game fullscreen, arm once and press the shortcut. Check that the Progress panel shows Verification done before GTA5.exe, and that the Event Log lists each adapter as disabled and confirmed before the game closes. Repeat through the Quick Button.
-4. While offline, use the keyboard to select **Enable Network**. Verify that only recorded adapters are enabled. Verify behavior also with GTA absent and with two matching process names or an unexpected image path in a controlled environment.
-5. Interrupt the app from Task Manager during or after disconnection. Reopen it and verify recovery is offered before rearming. If the journal shows an uncertain adapter, verify it requires confirmation while disabled. Exercise `ncpa.cpl` or the documented PowerShell path and verify app reconciliation.
-6. Simulate permission errors or remove a controllable adapter during recovery. Verify failures are visible and the journal remains until recovery succeeds. Restart with a malformed journal in a disposable VM to verify the app fails closed and offers access to the manual instructions.
+For the candidate, download the **CMMGuard-v0.3.0-win-x64** artifact from the PR's **Package and release CMM Guard** check. Use its EXE or ZIP and verify `SHA256SUMS.txt`. Do not push the `v0.3.0` release tag until the interactive Windows checks below are complete.
 
-Fullscreen hotkey behavior, UAC, actual route discovery and administrative changes, and real process termination all require this interactive Windows validation.
+## Interactive Windows verification
 
-## v0.2 adapter failure and Event Log
+Use the packaged EXE on Windows 10/11 x64 with local console access and emergency recovery instructions available offline. Where possible, first launch it on a machine without a separately installed .NET 10 runtime and confirm the UAC prompt.
 
-1. On a disposable Windows 10/11 VM or a PC with local console access, keep the manual recovery instructions available offline. Do not attempt a real disable over your only remote connection. Run `Get-NetAdapter -IncludeHidden | Format-Table Name, InterfaceGuid, Status, AdminStatus` and `Get-NetRoute` before the test.
-2. With GTA closed and its installed path configured, run **Diagnostic Check**. Set the log filter to **Debug**. Verify that WMI route discovery, IP Helper state, the keyed WMI binding and last hotkey-registration result are shown.
-3. Arm and trigger through the Quick Button, then repeat via the hotkey after restoring. Check for `JournalPersisted`, `DisableRequested`, the provider code, `DisableVerified`, and then `GameLookup`. An absent game must produce `GameMissing`. Compare administrative state and routes in PowerShell before and after **Enable Network**.
-4. If the Intel I225-V fails, expand the relevant error and retain the operation ID, failing method, stack, HRESULT, any WMI/Win32 status and independently observed adapter state. If it is already enabled, use Enable Network without approving the uncertain adapter. Verify the journal is reconciled and there is no `RestoreVerified` or enable API call for that adapter.
-5. Scroll away from the latest event, run another check and verify that the panel keeps its scroll position. Exercise the severity filter, Clear View, Copy Log and Export Log. Confirm default exports omit machine-private details, that clearing the view preserves recovery data, and that no log file appears under `%ProgramData%\CMMGuard`.
-6. Disarmed, select **Test hotkey**, switch to GTA V fullscreen and press the hotkey. Verify `HotkeyTestReceived` via Raw Input, that nothing is disabled, and `HotkeyTestEnded` after 60 seconds or on **Stop test**. Then, with GTA V fullscreen and focused, arm and press the hotkey. Verify that the Event Log shows `RawInputStarted` on arm and then `RawInputMatched` (and possibly `WM_HOTKEY` followed by `DuplicateSuppressed`). Verify that the operation runs once and `RawInputStopped` follows. While disarmed, verify that the chord does nothing in game. Verify that other keys reach the game unchanged.
-7. Restart after an interrupted request, then test confirmed and explicitly approved uncertain recovery. Repeat with GTA fullscreen only after confirming the network recovery path in the disposable setup.
+1. With no pending journal, confirm valid setup enters Ready on startup. Change the hotkey, including a conflicting combination, and check rollback. Change the GTA path or routing adapters and verify readiness updates. When multiple routes exist, verify all current candidates must be reviewed.
+2. Open **Test hotkey**, switch to focused or fullscreen GTA, and press the shortcut. Confirm the Event Log reports the input path and both the network and game are untouched. Hold the shortcut past the end of the test; only a fresh press should be eligible. Check Ready returns after the test. With GTA closed, press the shortcut and verify the no-action notification and absence of a journal.
+3. With the configured GTA5.exe running, press the hotkey once. Confirm adapter disable and route checks precede game termination. Verify the countdown begins after process exit and restoration starts after ten seconds. Press repeatedly during the operation and confirm no duplicate. After restore, independently inspect adapter administrative state and confirm Ready returns after the routing refresh.
+4. Repeat, selecting **Enable Network Now** during the countdown. Verify one restoration request. In a separate run, close the app during countdown and confirm that exiting without restore retains the journal and that startup offers manual recovery.
+5. In a safe test setup, exercise failed or uncertain process termination. Confirm there are no more than three attempts with a verified-running process, no automatic countdown, and a visible Enable Network button. Confirm manual recovery is possible even if the game remains running.
+6. Test partial disable, failed restore, interrupted operations and manually reconciled journals. Confirm adapter identity and administrative state with `Get-NetAdapter -IncludeHidden` and inspect `Get-NetRoute`. Verify only the recorded adapters are restored. Confirm the Event Log includes the transaction ID, ordered stages and failure details.

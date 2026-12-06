@@ -47,7 +47,7 @@ public sealed class DiagnosticsTests
         var seen = new List<string>();
         log.Added += e => seen.Add(e.Step);
         log.Record(Severity.Info, "App", "Startup", "Started.");
-        log.Record(Severity.Warn, "Hotkey", "TriggerIgnored", "Disarmed.");
+        log.Record(Severity.Warn, "Hotkey", "TriggerIgnored", "Not ready.");
         Assert.Equal(["Startup", "TriggerIgnored"], seen);
         Assert.Equal("WARN", log.Snapshot()[1].LevelText);
     }
@@ -82,11 +82,12 @@ public sealed class DiagnosticsTests
     }
 
     [Fact]
-    public void LostOrStaleHotkeyCannotTriggerAnArmedOperation()
+    public void OnlyReadyOutsideTheTestAndActiveOperationCanTrigger()
     {
-        Assert.NotNull(Activation.BlockReason(false, true, false, false, true));
-        Assert.NotNull(Activation.BlockReason(true, false, false, false, true));
-        Assert.Null(Activation.BlockReason(true, true, false, false, true));
+        Assert.NotNull(Activation.BlockReason(Status.NotReady, false, false));
+        Assert.NotNull(Activation.BlockReason(Status.Ready, true, false));
+        Assert.NotNull(Activation.BlockReason(Status.Ready, false, true));
+        Assert.Null(Activation.BlockReason(Status.Ready, false, false));
         Assert.True(Activation.MatchesHotkey(0x00790003, 0x00794003));
         Assert.False(Activation.MatchesHotkey(0x00790003, 0x007A0003));
     }

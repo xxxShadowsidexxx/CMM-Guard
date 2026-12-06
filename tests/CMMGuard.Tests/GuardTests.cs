@@ -34,9 +34,9 @@ public sealed class GuardTests
         Assert.Equal([Stage.Routes, Stage.Journal, Stage.Adapters, Stage.Verify, Stage.Game],
             fixture.Reports.Where(r => r.State == StageState.Done).Select(r => r.Stage!.Value));
         Assert.DoesNotContain(fixture.Reports, r => r.State == StageState.Failed);
-        Assert.Equal(Status.Offline, fixture.Reports.Last().Status);
+        Assert.Equal(Status.RecoveryRequired, fixture.Reports.Last().Status);
         Assert.True(fixture.Reports.FindIndex(r => r is { Stage: Stage.Verify, State: StageState.Done }) <
-            fixture.Reports.FindIndex(r => r.Status == Status.ClosingGta));
+            fixture.Reports.FindIndex(r => r.Status == Status.ClosingGame));
     }
 
     [Fact]
@@ -49,7 +49,7 @@ public sealed class GuardTests
         Assert.Equal([Stage.Restore, Stage.Cleanup],
             fixture.Reports.Where(r => r.State == StageState.Done).Select(r => r.Stage!.Value));
         Assert.Equal(2, fixture.Reports.Count(r => r.Message.StartsWith("Enabled ", StringComparison.Ordinal)));
-        Assert.Equal(Status.Ready, fixture.Reports.Last().Status);
+        Assert.Equal(Status.NotReady, fixture.Reports.Last().Status);
     }
 
     [Fact]
@@ -63,7 +63,7 @@ public sealed class GuardTests
         };
         await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
         var last = fixture.Reports.Last();
-        Assert.Equal((Status.AttentionRequired, Stage.Adapters, StageState.Failed), (last.Status, last.Stage, last.State));
+        Assert.Equal((Status.Error, Stage.Adapters, StageState.Failed), (last.Status, last.Stage, last.State));
         Assert.DoesNotContain(fixture.Reports, r => r.Stage is Stage.Verify or Stage.Game);
         Assert.Contains(fixture.Reports, r => r.Message.StartsWith("Disabled Ethernet", StringComparison.Ordinal));
 
@@ -79,7 +79,7 @@ public sealed class GuardTests
         var fixture = new Fixture();
         await fixture.Guard.DisconnectAsync([fixture.Primary], ImagePath);
         Assert.Empty(fixture.Events);
-        Assert.Equal(Status.AttentionRequired, fixture.Reports.Last().Status);
+        Assert.Equal(Status.Error, fixture.Reports.Last().Status);
     }
 
     [Fact]
@@ -93,7 +93,7 @@ public sealed class GuardTests
         };
         await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
         Assert.DoesNotContain("close", fixture.Events);
-        Assert.Equal(Status.AttentionRequired, fixture.Reports.Last().Status);
+        Assert.Equal(Status.Error, fixture.Reports.Last().Status);
     }
 
     [Fact]
@@ -107,7 +107,7 @@ public sealed class GuardTests
         };
         await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
         Assert.DoesNotContain("close", fixture.Events);
-        Assert.Equal(Status.AttentionRequired, fixture.Reports.Last().Status);
+        Assert.Equal(Status.Error, fixture.Reports.Last().Status);
         await fixture.NewGuard().RestoreAsync(new HashSet<Guid>());
         Assert.Contains("enable:1", fixture.Events);
         Assert.DoesNotContain("enable:2", fixture.Events);
@@ -126,7 +126,7 @@ public sealed class GuardTests
 
         await fixture.NewGuard(log).DisconnectAsync([fixture.Primary], ImagePath);
 
-        Assert.Equal(Step.Attempting, Assert.Single(fixture.Store.Value!.Entries).Step);
+        Assert.Null(fixture.Store.Value);
         Assert.True(fixture.Network.Read(fixture.Primary).Enabled);
         Assert.DoesNotContain("close", fixture.Events);
         var stages = log.Snapshot();
@@ -142,8 +142,8 @@ public sealed class GuardTests
 
         Assert.Null(fixture.Store.Value);
         Assert.DoesNotContain("enable:14", fixture.Events);
-        Assert.Contains("already enabled", fixture.Reports.Last().Message);
-        Assert.Contains(log.Snapshot(), e => e.Step == "AlreadyEnabled" && e.Operation == persisted.Operation);
+        Assert.Contains("no recorded network changes", fixture.Reports.Last().Message);
+        Assert.Contains(log.Snapshot(), e => e.Step == "JournalReconciled" && e.Operation == persisted.Operation);
         Assert.DoesNotContain(log.Snapshot(), e => e.Step == "RestoreVerified");
     }
 
@@ -157,7 +157,7 @@ public sealed class GuardTests
         Assert.Null(fixture.Store.Value);
         Assert.True(fixture.Network.Read(fixture.Primary).Enabled);
         Assert.DoesNotContain("close", fixture.Events);
-        Assert.Equal(Status.AttentionRequired, fixture.Reports.Last().Status);
+        Assert.Equal(Status.Error, fixture.Reports.Last().Status);
     }
 
     [Fact]
@@ -232,17 +232,28 @@ public sealed class GuardTests
     }
 
     [Theory]
-    [InlineData(false, Status.Offline)]
-    [InlineData(true, Status.AttentionRequired)]
+    [InlineData(false, Status.NotReady)]
+    [InlineData(true, Status.RecoveryRequired)]
     public async Task MissingOrDeniedGameLeavesNetworkRecoverable(bool denied, Status final)
     {
         var fixture = new Fixture();
-        fixture.Game.Result = GameResult.Missing;
+        fixture.Game.Missing = !denied;
         fixture.Game.Denied = denied;
         await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
         Assert.Equal(final, fixture.Reports.Last().Status);
-        Assert.NotNull(fixture.Store.Value);
-        Assert.Single(fixture.Events, item => item == "close");
+        if (denied)
+        {
+            Assert.NotNull(fixture.Store.Value);
+            Assert.Equal(Guard.MaximumTerminationAttempts, fixture.Game.Attempts);
+            Assert.Equal(Notice.GameStillRunning, fixture.Reports.Last().Notice);
+            Assert.DoesNotContain("enable:1", fixture.Events);
+        }
+        else
+        {
+            Assert.Null(fixture.Store.Value);
+            Assert.Empty(fixture.Events);
+            Assert.Equal(Notice.GameMissing, fixture.Reports.Last().Notice);
+        }
     }
 
     [Fact]
@@ -272,7 +283,7 @@ public sealed class GuardTests
         fixture.Store.FailWrite = true;
         await fixture.Guard.DisconnectAsync([fixture.Primary, fixture.Secondary], ImagePath);
         Assert.Empty(fixture.Events);
-        Assert.Equal(Status.AttentionRequired, fixture.Reports.Last().Status);
+        Assert.Equal(Status.Error, fixture.Reports.Last().Status);
     }
 
     [Fact]
@@ -323,7 +334,17 @@ public sealed class GuardTests
             Guard = NewGuard();
         }
 
-        public Guard NewGuard(EventLog? log = null) => new(Network, Game, Store, Reports.Add, log, TimeSpan.Zero);
+        public Guard NewGuard(EventLog? log = null)
+        {
+            Guard? guard = null;
+            guard = new(Network, Game, Store, report =>
+            {
+                Reports.Add(report);
+                if (report.Status == Status.RecoveryCountdown)
+                    guard!.PauseCountdown();
+            }, log, TimeSpan.Zero);
+            return guard;
+        }
     }
 
     private sealed class FakeNetwork(List<string> events, Adapter[] adapters) : INetwork
@@ -346,18 +367,24 @@ public sealed class GuardTests
         }
     }
 
-    private sealed class FakeGame(List<string> events) : IGame
+    private sealed class FakeGame(List<string> events) : IGame, IGameTarget
     {
-        public GameResult Result { get; set; } = GameResult.Closed;
+        public bool Missing { get; set; }
         public bool Denied { get; set; }
+        public int Attempts { get; private set; }
 
-        public GameResult Close(string imagePath)
+        public IGameTarget? Find(string imagePath) => Missing ? null : this;
+        public GameState Observe() => Missing ? GameState.Exited : GameState.Running;
+        public void Terminate()
         {
             events.Add("close");
+            Attempts++;
             if (Denied)
                 throw new UnauthorizedAccessException("Game permission denied");
-            return Result;
+            Missing = true;
         }
+
+        public void Dispose() { }
     }
 
     private sealed class MemoryJournal(List<string> events) : IJournal
