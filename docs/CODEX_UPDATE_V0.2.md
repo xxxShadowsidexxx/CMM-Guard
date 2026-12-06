@@ -1,5 +1,7 @@
 # Codex update task — CMM Guard v0.2: repair adapter control and add live diagnostic log
 
+> Historical v0.2 task. For current behavior, see [the v0.3 architecture](ARCHITECTURE.md).
+
 ## Context: a real failure reproduced by the user
 Current branch: `feature/cmm-guard-windows` (commit `3c6893d`). Read source files before editing, especially `MainWindow.xaml.cs`, `MainViewModel.cs`, `WindowsNetwork.cs`, `Guard.cs`, `Journal.cs`, `LocalStorage.cs`, `GlobalHotkey.cs`, and the Windows tests.
 

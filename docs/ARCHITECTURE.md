@@ -10,32 +10,40 @@ The app finds the legacy `Win32_NetworkAdapter` key by GUID, binds a keyed insta
 
 Provider success is an acknowledgement. Independently, the app uses IP Helper `ConvertInterfaceGuidToLuid` and `GetIfEntry2` to poll the actual administrative state. A disconnected link can still be administratively enabled. The app allows the routing table to settle and checks both the recorded adapter states and current default-route candidates before looking for GTA. An unmapped adapter or a remaining route fails closed. Specific host routes, unusual VPN policies, and new routes after the final check are outside this verification.
 
-## Transaction
+## Readiness and operation
+
+The UI derives readiness from the saved installation, successful native and Raw Input registration, the reviewed live routing candidates, and the absence of pending recovery. It also checks for startup completion and active hotkey testing. Network notifications invalidate readiness until a fresh read confirms the routing set. Recovery and the countdown keep the same exclusive operation slot. The shortcut is ignored while the slot is occupied. Native `MOD_NOREPEAT`, tracking release of the configured key in Raw Input, and suppression of duplicate messages from the two input paths prevent repeated activation.
 
 ```mermaid
 stateDiagram-v2
-    Ready --> Disconnecting
-    Disconnecting --> Closing_GTA: Adapter states and route check pass
-    Disconnecting --> Attention_Required: Route, WMI or journal error
-    Closing_GTA --> Offline: Process exited or absent
-    Closing_GTA --> Attention_Required: Process access or identity error
-    Offline --> Restoring
-    Attention_Required --> Restoring: Journal present
-    Restoring --> Ready: Journal resolved
-    Restoring --> Attention_Required: Recovery still pending
+    Initializing --> Not_Ready
+    Initializing --> Recovery_Required: Pending journal
+    Not_Ready --> Ready: Valid configuration
+    Ready --> Not_Ready: Configuration invalid or testing
+    Ready --> Disconnecting: New hotkey press
+    Disconnecting --> Not_Ready: No game or no mutation
+    Disconnecting --> Closing_Game: Network state and routes verified
+    Disconnecting --> Recovery_Required: Partial or uncertain adapter change
+    Closing_Game --> Recovery_Countdown: Verified process exit
+    Closing_Game --> Recovery_Required: Game remains running or exit uncertain
+    Recovery_Countdown --> Restoring: Ten seconds elapsed or Enable Network Now
+    Recovery_Countdown --> Recovery_Required: Game relaunched or countdown paused for exit
+    Recovery_Required --> Restoring: Explicit Enable Network
+    Restoring --> Recovery_Required: Restoration fails
+    Restoring --> Not_Ready: Journal cleared, refresh configuration
 ```
 
-Before mutation, the app writes a journal with transaction ID, UTC timestamp, stable adapter IDs, prior state and per-adapter step. Each write flushes a same-directory temporary file and atomically replaces the visible journal. The app records `Attempting` before issuing the Windows call and `Disabled` only after verifying its outcome. As with other filesystem journals, a failing disk or abrupt power loss can require manual recovery.
+Preflight opens and verifies a single GTA5.exe image before creating the journal. The retained Windows process handle identifies that instance throughout the transaction. Once networking is confirmed disabled, each termination attempt compares both handles before calling `TerminateProcess`. The app uses `WaitForSingleObject` to confirm exit (up to five seconds per request). A confirmed running process may receive up to three requests with 350 ms between attempts. A process that exits independently also satisfies the exit condition. An unknown process state keeps the journal and suppresses automatic restoration.
 
-A crash between request and confirmation leaves the affected adapter uncertain. Recovery restores confirmed disables in reverse order. For an uncertain adapter, Windows is checked first. If it is disabled, explicit user approval is required before enabling it. An adapter already enabled is reconciled without a write to Windows, with a separate message and event. A definite pre-invocation binding error records the adapter as unattempted. If every entry is unattempted, the app can remove the journal without recovery. `Planned` and `Restored` entries are skipped; the journal is removed only after reconciliation. No recovery request requires Internet access. The app never auto-restores after closing the game.
+A monotonic `TimeProvider` measures ten seconds from the confirmed exit. The UI displays rounded-up seconds based on elapsed time. The deadline, Enable Network Now and a shutdown pause compete for one decision. Only the original worker can restore during the countdown. Before automatic restoration it checks for a relaunched game. An explicit restore can proceed even if GTA is still running.
 
-Game discovery (`GameLocator`, with launcher-file parsers in `GameDiscovery`) only reads the single running GTA5 process image path, Rockstar Games and uninstall registry keys, Steam library and app manifests, Epic Games manifests and default folders. It accepts only existing files named exactly `GTA5.exe`. A saved path is never replaced automatically. A running copy from another folder is reported and listed, but the user has to select it.
+## Journal and recovery
 
-Hotkey input has two paths. `RegisterHotKey` delivers `WM_HOTKEY`, and its chord is checked against the registration. Games that register Raw Input with `RIDEV_NOHOTKEYS` suppress such hotkeys while focused, so the window also registers keyboard Raw Input with `RIDEV_INPUTSINK`, only while armed. `ChordDetector` in the core matches the configured key and exact modifiers once per physical press. `Activation.IsDuplicate` suppresses the second path within 750 ms of the first. Both paths then pass the same `BlockReason` check.
+Before mutation, the app writes a journal with transaction ID, UTC timestamp, stable adapter IDs, prior state and per-adapter step. Each write flushes a same-directory temporary file and atomically replaces the visible journal. The app records `Attempting` before issuing the Windows call and `Disabled` only after verifying its outcome.
 
-Process lookup checks for exactly one GTA5 process. The Windows layer opens a process handle, queries its image path, compares the full path and exact filename against the user's choice, and uses the same handle to terminate and wait up to five seconds for exit. Missing process, multiple matches, mismatched image and access denied have distinct outcomes.
+A failed disconnection leaves the game untouched. The app clears a journal if each affected adapter is confirmed enabled or unattempted. A disabled or unreadable adapter keeps its record for explicit recovery. A crash between request and confirmation leaves the affected adapter uncertain. Recovery handles confirmed disables in reverse order. A disabled adapter with uncertain ownership requires explicit approval. Already-enabled adapters reconcile without a write to Windows. The journal is removed only after the remaining entries are safely reconciled.
 
-WMI enumeration and independent adapter verification have deadlines. The verification stage allows ten seconds for administrative state, with a separate four-second routing settle window. A synchronous Windows provider call cannot safely be abandoned while it might still mutate an adapter. The UI remains responsive and shows a wait message, but operations remain locked until that call returns. An over-deadline mutation is treated as uncertain and cannot lead to game termination.
+A startup journal is always handled through explicit recovery, even if the previous session had started a countdown. A close request during the countdown pauses that session's automatic restore before offering the user a choice. Active Windows mutations must return before shutdown can continue. The provider call runs on a worker and cannot be safely abandoned. The GUI remains responsive.
 
 ## Diagnostics
 

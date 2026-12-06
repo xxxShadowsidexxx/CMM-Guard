@@ -33,8 +33,16 @@ public interface INetwork
     void SetEnabled(Guid id, bool enabled);
 }
 
-public enum GameResult { Closed, Missing }
+public enum GameState { Running, Exited }
+
+public interface IGameTarget : IDisposable
+{
+    GameState Observe();
+    void Terminate();
+}
+
 public interface IGame
 {
-    GameResult Close(string imagePath);
+    // Null means Windows confirmed no matching process. Ambiguity or access failure must throw.
+    IGameTarget? Find(string imagePath);
 }

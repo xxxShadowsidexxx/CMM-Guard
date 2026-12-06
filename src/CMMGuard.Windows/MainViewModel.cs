@@ -21,7 +21,20 @@ internal sealed class MainViewModel : INotifyPropertyChanged
     public ObservableCollection<StepRow> Steps { get; } = [];
     public int CompletedSteps => Steps.Count(s => s.Mark is "✓" or "–");
 
-    public string Status { get; set; } = "Starting";
+    public Status State { get; set; } = Status.Initializing;
+    public string StatusLabel => "Status: " + (State switch
+    {
+        Status.NotReady => "Not Ready", Status.ClosingGame => "Closing Game",
+        Status.RecoveryCountdown => "Recovery Countdown", Status.RecoveryRequired => "Recovery Required",
+        _ => State.ToString()
+    });
+    public int? RemainingSeconds { get; set; }
+    public bool CountdownVisible => RemainingSeconds is not null;
+    public int CountdownElapsed => 10 - (RemainingSeconds ?? 10);
+    public string CountdownText => $"Restoring network in 00:{RemainingSeconds ?? 0:00}";
+    public Notice OperationNotice { get; set; }
+    public bool GameStillRunning => State == Status.RecoveryRequired && OperationNotice == Notice.GameStillRunning;
+    public string RestoreLabel => State == Status.RecoveryCountdown ? "Enable Network _Now" : "_Enable Network";
     public string Detail { get; set; } = "";
     public string NetworkStatus { get; set; } = "Network routes have not been checked.";
     public string GameStatus { get; set; } = "Checking GTA5.exe…";
@@ -29,14 +42,10 @@ internal sealed class MainViewModel : INotifyPropertyChanged
     public string GamePath { get; set; } = "";
     public bool Busy { get; set; } = true;
     public bool Recovery { get; set; }
-    public bool Armed { get; set; }
     public bool Available { get; set; }
     public bool CanDiagnose => !Busy;
-    public bool CanRestore => !Busy && Recovery && Available;
-    public bool CanConfigure => !Busy && !Armed && !Recovery && Available;
-    public bool CanArm => !Busy && !Recovery && Available;
-    public bool CanTrigger => CanArm && Armed;
-    public string ArmLabel => Armed ? "_Disarm" : "_Arm";
+    public bool CanRestore => Available && (State == Status.RecoveryCountdown || (!Busy && Recovery));
+    public bool CanConfigure => !Busy && !Recovery && Available;
     public bool HotkeyTesting { get; set; }
     public string TestLabel => HotkeyTesting ? "Stop _test" : "_Test hotkey";
     public ObservableCollection<AdapterChoice> Choices { get; } = [];

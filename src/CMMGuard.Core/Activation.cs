@@ -9,15 +9,10 @@ public static class Activation
     public static bool MatchesHotkey(uint registeredChord, uint deliveredChord) =>
         registeredChord == (deliveredChord & 0xFFFF000FU);
 
-    public static string? BlockReason(bool registered, bool armed, bool busy, bool recovery, bool available)
-    {
-        if (!registered) return "The hotkey is not registered.";
-        if (busy) return "Another operation is in progress.";
-        if (recovery) return "Network recovery is pending.";
-        if (!available) return "The application is unavailable.";
-        if (!armed) return "The application is disarmed.";
-        return null;
-    }
+    public static string? BlockReason(Status state, bool testing, bool busy) =>
+        testing ? "A safe hotkey test is running." :
+        busy ? "Another operation is in progress." :
+        state != Status.Ready ? "CMM Guard is not ready." : null;
 
     public static bool IsDuplicate(long? previousMilliseconds, long nowMilliseconds) =>
         previousMilliseconds is { } previous && nowMilliseconds - previous is >= 0 and < DuplicateWindowMilliseconds;
@@ -28,9 +23,9 @@ public static class Activation
 /// whether the configured key is currently held, so auto-repeat fires once per physical press.
 /// Modifiers must match exactly, like RegisterHotKey.
 /// </summary>
-public sealed class ChordDetector(uint virtualKey, bool ctrl, bool alt, bool shift)
+public sealed class ChordDetector(uint virtualKey, bool ctrl, bool alt, bool shift, bool initiallyHeld = false)
 {
-    private bool held;
+    private bool held = initiallyHeld;
 
     public bool Process(uint key, bool keyUp, bool ctrlDown, bool altDown, bool shiftDown)
     {

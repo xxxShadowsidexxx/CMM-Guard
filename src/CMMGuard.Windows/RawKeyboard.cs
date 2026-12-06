@@ -7,7 +7,7 @@ namespace CMMGuard.Windows;
 
 /// <summary>
 /// Fallback for games that suppress RegisterHotKey while focused (Raw Input with RIDEV_NOHOTKEYS).
-/// While armed, the window registers for keyboard Raw Input with RIDEV_INPUTSINK, a documented,
+/// When monitoring the configured shortcut, the window registers for keyboard Raw Input with RIDEV_INPUTSINK, a documented,
 /// passive API: it cannot block, delay or change input for other applications. Each event is compared
 /// with the one configured chord and then discarded; key data is never stored or logged.
 /// </summary>
@@ -32,9 +32,10 @@ internal sealed class RawKeyboard(nint window, EventLog log) : IDisposable
             throw new InvalidOperationException("The configured hotkey key is not supported.");
         Register(new RawInputDevice { UsagePage = 1, Usage = 6, Flags = InputSink, Target = window },
             "RegisterRawInputDevices failed; only RegisterHotKey is active.");
-        detector = new((uint)KeyInterop.VirtualKeyFromKey(key), settings.Ctrl, settings.Alt, settings.Shift);
+        var virtualKey = KeyInterop.VirtualKeyFromKey(key);
+        detector = new((uint)virtualKey, settings.Ctrl, settings.Alt, settings.Shift, IsDown(virtualKey));
         log.Record(Severity.Info, "Hotkey", "RawInputStarted",
-            "Background hotkey fallback enabled while armed (passive Raw Input; keystrokes are not stored).");
+            "Background hotkey fallback enabled (passive Raw Input; keystrokes are not stored).");
     }
 
     public void Stop()

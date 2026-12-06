@@ -1,17 +1,17 @@
 # CMM Guard — approved local-only requirements
 
-**Decision date:** 2026-12-01. This supersedes prior multiplayer P2P/room design.
+**Scope originally approved on 2026-12-01.** The expected behavior below includes the v0.3.0 changes.
 
 ## Scope
 One Windows 10/11 PC and one consenting user per app instance. Independent operation; each player presses their own hotkey. No synchronization or connectivity between instances.
 
 ## Confirmed functional requirements
 1. C#/.NET graphical Windows application.
-2. A user-configurable **global hotkey**, usable with GTA V fullscreen; only react when explicitly armed.
-3. On hotkey or **CMM Save Quick Button**, perform in strict order:
+2. A user-configurable **global hotkey**, usable with GTA V fullscreen; automatically active in Ready when configuration and routing are verified.
+3. On the hotkey, verify the running game image, then perform in strict order:
    - Disable only current Internet-routing network adapter(s) on the local PC.
    - After verified successful disconnection, force-close only `GTA5.exe`.
-4. Prominent **Enable Network** control restores only what this app disabled, without other players or internet access.
+4. After confirmed game exit, start a monotonic ten-second countdown and automatically restore only the recorded adapters. A failed or unverified game exit requires explicit **Enable Network**. The control also remains available for early restoration or a retry.
 5. Good recovery after app crash/restart, permission errors, no GTA process, and partial adapter operations.
 6. No rooms, nicknames, password, Master, P2P, STUN, relay, signaling, external services, remote commands or accounts.
 7. Prefer backend/working logic and tests before visual polish.

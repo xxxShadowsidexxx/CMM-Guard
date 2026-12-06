@@ -42,7 +42,11 @@ public partial class MainWindow : Window
     private bool syncingGames;
     private string operationName = "";
     private string? lastGameStatus;
-    private Guid[] armedAdapters = [];
+    private bool routesVerified;
+    private bool closeAfterPause;
+    private string? readinessReason;
+    private Guid? recoveryReadyId;
+    private int networkRevision;
 
     public MainWindow()
     {
@@ -55,6 +59,8 @@ public partial class MainWindow : Window
             networkSettle.Stop();
             if (!model.Busy && !model.Recovery && model.Available)
                 await Run(() => ReadRoutes(automatic: true));
+            else if (model.Busy && !model.Recovery)
+                networkSettle.Start();
         };
     }
 
@@ -65,7 +71,7 @@ public partial class MainWindow : Window
         catch (Exception ex) { storageFailure = ex; }
         AttachLog();
         network = new WindowsNetwork(log);
-        log.Record(Severity.Info, "App", "Startup", "CMM Guard v0.2 started. The event log is kept in this window only.");
+        log.Record(Severity.Info, "App", "Startup", "CMM Guard v0.3.0 started. The event log is kept in this window only.");
         var recovery = false;
         try
         {
@@ -92,22 +98,21 @@ public partial class MainWindow : Window
             Keys.ItemsSource = GlobalHotkey.SupportedKeys;
             Keys.SelectedItem = settings.Key;
             model.GamePath = settings.GamePath;
-            try { Register(settings); }
-            catch (Exception ex) { ShowError("HotkeyStartupFailed", "Choose another hotkey before arming.", ex); }
             model.Available = true;
-
             recovery = await UpdateRecovery();
+            NetworkChange.NetworkAddressChanged += NetworkChanged;
+            NetworkChange.NetworkAvailabilityChanged += NetworkChanged;
+            timer.Start();
+            try { Register(settings); }
+            catch (Exception ex) { ShowError("HotkeyStartupFailed", "Choose another hotkey in Setup.", ex); }
             if (recovery)
             {
-                Show(Status.AttentionRequired, "Interrupted operation detected. Review the recovery options.");
-                _ = Dispatcher.BeginInvoke(() => RestoreButton.Focus());
+                log.Record(Severity.Warn, "UI", "RecoveryRequired", "An interrupted operation needs recovery.");
+                Show(Status.RecoveryRequired, "Interrupted operation detected. Select Enable Network when you are ready to reconnect.");
             }
             else
                 await ReadRoutes();
             await DetectGame();
-            NetworkChange.NetworkAddressChanged += NetworkChanged;
-            NetworkChange.NetworkAvailabilityChanged += NetworkChanged;
-            timer.Start();
             await CheckGame();
         }
         catch (Exception ex)
@@ -118,8 +123,7 @@ public partial class MainWindow : Window
         {
             model.Busy = false;
             UpdateSetup(collapseIfReady: true);
-            if (!recovery && model.Available && !model.SetupExpanded)
-                Show(Status.Ready, "Setup is complete. Select Arm when you are ready.");
+            EvaluateReadiness();
         }
     }
 
@@ -131,7 +135,7 @@ public partial class MainWindow : Window
         {
             handled = true;
             log.Record(Severity.Info, "Hotkey", "WM_HOTKEY",
-                $"Global hotkey received. Armed={model.Armed}; registered={registered}; busy={model.Busy}.");
+                $"Global hotkey received. State={model.State}; registered={registered}.");
             if (hotkey?.Matches(lparam) != true)
                 log.Record(Severity.Warn, "Hotkey", "TriggerIgnored", "The received chord does not match the active registration.");
             else if (model.HotkeyTesting)
@@ -154,36 +158,39 @@ public partial class MainWindow : Window
         return 0;
     }
 
-    /// <summary>One physical press may arrive as both WM_HOTKEY and WM_INPUT; act on the first only.</summary>
     private void Activate(string source)
     {
         var now = Environment.TickCount64;
         if (Activation.IsDuplicate(lastActivation, now))
         {
-            log.Record(Severity.Debug, "Hotkey", "DuplicateSuppressed", $"{source} repeated the same press; ignored.");
+            log.Record(Severity.Debug, "Hotkey", "TriggerIgnored", $"{source} repeated the same press.");
             return;
         }
+        // Consume ignored presses too. They must not be replayed as readiness changes.
         lastActivation = now;
-        if (CanDispatch())
-            _ = Trigger(source);
+        var reason = Activation.BlockReason(model.State, model.HotkeyTesting, model.Busy);
+        if (!registered)
+            reason = "The hotkey is not registered.";
+        if (reason is not null)
+        {
+            log.Record(Severity.Debug, "Hotkey", "TriggerIgnored", reason);
+            return;
+        }
+        _ = Trigger(source);
     }
 
-    /// <summary>The Raw Input fallback runs only while armed or during a user-started hotkey test.</summary>
     private void SyncRawKeyboard()
     {
         if (rawKeyboard is null)
             return;
-        if (!model.Armed && !model.HotkeyTesting)
+        // Hold the detector through an operation so it still sees the configured key's release.
+        if (registered && (model.State == Status.Ready || model.HotkeyTesting || (model.Busy && rawKeyboard.Active)))
         {
+            if (!rawKeyboard.Active)
+                rawKeyboard.Start(settings);
+        }
+        else
             rawKeyboard.Stop();
-            return;
-        }
-        try { rawKeyboard.Start(settings); }
-        catch (Exception ex)
-        {
-            log.Record(Severity.Warn, "Hotkey", "RawInputUnavailable",
-                "Background hotkey fallback could not start. The hotkey may not work while GTA has focus; use Alt+Tab and the Quick Button.", error: ex);
-        }
     }
 
     private void TestHotkey(object sender, RoutedEventArgs args)
@@ -193,29 +200,26 @@ public partial class MainWindow : Window
             EndHotkeyTest("stopped by the user");
             return;
         }
-        if (model.Armed || !registered)
-        {
-            log.Record(Severity.Warn, "Hotkey", "HotkeyTestRejected", "Register a hotkey and disarm before testing it.");
-            Show(Status.AttentionRequired, "Register a hotkey and disarm before testing it.");
+        if (model.Busy || model.Recovery || !registered)
             return;
-        }
         testHotkeyHits = testRawHits = 0;
         model.HotkeyTesting = true;
-        SyncRawKeyboard();
+        EvaluateReadiness();
         hotkeyTest.Start();
         Tabs.SelectedIndex = 1;
         log.Record(Severity.Info, "Hotkey", "HotkeyTestStarted",
             $"Hotkey test for 60 seconds ({model.Hotkey}). Switch to GTA and press it. Nothing will be disabled or closed.");
-        Show(Status.Ready, "Hotkey test running for 60 s: press the hotkey in GTA. Nothing will be disabled.");
+        Show(Status.NotReady, "Hotkey test running for 60 seconds. Nothing will be disabled or closed.");
     }
 
     private void TestHit(bool raw)
     {
+        lastActivation = Environment.TickCount64;
         if (raw) testRawHits++; else testHotkeyHits++;
         log.Record(Severity.Info, "Hotkey", "HotkeyTestReceived", raw
             ? "Received through Raw Input (this path works while GTA has focus). No action taken."
             : "Received through RegisterHotKey (WM_HOTKEY). No action taken.");
-        Show(Status.Ready, $"Hotkey test: press received ({testHotkeyHits} via RegisterHotKey, {testRawHits} via Raw Input). Nothing was disabled.");
+        Show(Status.NotReady, $"Hotkey test: press received ({testHotkeyHits} via RegisterHotKey, {testRawHits} via Raw Input). Nothing was disabled.");
     }
 
     private void EndHotkeyTest(string why)
@@ -224,96 +228,71 @@ public partial class MainWindow : Window
             return;
         hotkeyTest.Stop();
         model.HotkeyTesting = false;
-        SyncRawKeyboard();
         if (testHotkeyHits + testRawHits == 0)
         {
             log.Record(Severity.Warn, "Hotkey", "HotkeyTestNoInput",
                 $"Hotkey test {why}: no press reached CMM Guard. Try another combination such as Ctrl+Shift+F8. " +
                 "Overlays such as NVIDIA (Alt+F9/Alt+F10), Discord or Steam may take the shortcut first.");
-            Show(Status.AttentionRequired, "Hotkey test: no press reached CMM Guard. Try another combination in Setup.");
+            model.Operation = "Hotkey test: no press reached CMM Guard. Try another combination in Setup.";
         }
         else
         {
             log.Record(Severity.Info, "Hotkey", "HotkeyTestEnded",
                 $"Hotkey test {why}: {testHotkeyHits} via RegisterHotKey, {testRawHits} via Raw Input.");
-            Show(Status.Ready, $"Hotkey test {why}. Received {testHotkeyHits} via RegisterHotKey and {testRawHits} via Raw Input.");
+            model.Operation = $"Hotkey test {why}. Received {testHotkeyHits} via RegisterHotKey and {testRawHits} via Raw Input.";
         }
-    }
-
-    private bool CanDispatch()
-    {
-        var reason = Activation.BlockReason(registered, model.Armed, model.Busy, model.Recovery, model.Available);
-        if (reason is null)
-            return true;
-        log.Record(Severity.Warn, "UI", "TriggerIgnored", reason);
-        return false;
-    }
-
-    private void ToggleArm(object sender, RoutedEventArgs args)
-    {
-        if (model.Armed)
-        {
-            model.Armed = false;
-            SyncRawKeyboard();
-            log.Record(Severity.Info, "UI", "Disarmed", "Disarmed by the user.");
-            Show(Status.Ready, "Disarmed.");
-            return;
-        }
-
-        if (!registered || !File.Exists(settings.GamePath) || model.Choices.Count == 0 || model.Choices.Any(c => !c.Selected))
-        {
-            log.Record(Severity.Warn, "UI", "ArmRejected", "Arming prerequisites were incomplete.");
-            Show(Status.AttentionRequired, "Register a hotkey, choose GTA5.exe and select every listed routing adapter.");
-            UpdateSetup(collapseIfReady: false);
-            return;
-        }
-
-        EndHotkeyTest("ended because CMM Guard was armed");
-        armedAdapters = model.Choices.Select(c => c.Id).ToArray();
-        model.Armed = true;
-        model.SetupExpanded = false;
-        SyncRawKeyboard();
-        log.Record(Severity.Info, "UI", "Armed", $"Armed with {armedAdapters.Length} reviewed routing adapter(s).",
-            string.Join(", ", armedAdapters));
-        Show(Status.Ready, $"Armed for one operation ({armedAdapters.Length} adapter(s)). Use the hotkey or CMM Save Quick Button.");
-    }
-
-    private async void QuickTrigger(object sender, RoutedEventArgs args)
-    {
-        log.Record(Severity.Info, "UI", "QuickButtonClicked", "CMM Save Quick Button clicked.");
-        if (CanDispatch())
-            await Trigger("Quick Button");
+        EvaluateReadiness();
     }
 
     private Task Trigger(string source) => Run(async () =>
     {
-        log.Record(Severity.Info, "UI", "TriggerReceived", $"{source} accepted.");
-        model.Armed = false;
-        SyncRawKeyboard();
-        Show(Status.Disconnecting, "Checking the reviewed routes.");
+        log.Record(Severity.Info, "Hotkey", "TriggerAccepted", $"{source} accepted.");
+        model.OperationNotice = Notice.None;
+        Show(Status.Disconnecting, "Checking GTA5.exe and the reviewed routing adapters.");
+        var selected = model.Choices.Where(c => c.Selected).Select(c => c.Id).ToArray();
         if (!await Task.Run(() => File.Exists(settings.GamePath)))
             throw new FileNotFoundException("The selected GTA5.exe is no longer available. Browse to it again.");
-        await guard!.DisconnectAsync(armedAdapters, settings.GamePath);
-        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
-        if (await UpdateRecovery())
-            _ = Dispatcher.BeginInvoke(() => RestoreButton.Focus());
+        await guard!.DisconnectAsync(selected, settings.GamePath);
+        await CompleteNetworkOperation();
     });
 
-    private async void Restore(object sender, RoutedEventArgs args) => await Run(async () =>
+    private async void Restore(object sender, RoutedEventArgs args)
     {
-        log.Record(Severity.Info, "UI", "EnableNetworkClicked", "Enable Network clicked.");
+        if (model.State == Status.RecoveryCountdown)
+        {
+            if (guard!.RequestImmediateRestore())
+            {
+                Show(Status.Restoring, "Starting the requested network restoration.");
+            }
+            return;
+        }
+        await RestoreNetwork();
+    }
+
+    private Task RestoreNetwork() => Run(async () =>
+    {
+        model.OperationNotice = Notice.None;
         var approved = model.Uncertain.Where(c => c.Selected).Select(c => c.Id).ToHashSet();
         if (approved.Count > 0)
             log.Record(Severity.Warn, "UI", "UncertainApproved", $"User approved recovery of {approved.Count} uncertain adapter(s).");
         await guard!.RestoreAsync(approved);
-        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
-        if (!await UpdateRecovery())
-        {
-            var detail = model.Detail;
-            await ReadRoutes();
-            Show(Status.Ready, detail);
-        }
+        await CompleteNetworkOperation();
     });
+
+    private async Task CompleteNetworkOperation()
+    {
+        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+        model.RemainingSeconds = null;
+        if (await UpdateRecovery())
+        {
+            if (model.State != Status.RecoveryRequired)
+                Show(Status.RecoveryRequired, model.Detail + " Select Enable Network when you are ready to reconnect.");
+            return;
+        }
+
+        // Re-check the actual topology before accepting another hotkey.
+        await ReadRoutes(automatic: true);
+    }
 
     // ---------- Diagnostics ----------
 
@@ -365,6 +344,10 @@ public partial class MainWindow : Window
 
     private void NetworkChanged(object? sender, EventArgs args) => Dispatcher.BeginInvoke(() =>
     {
+        networkRevision++;
+        routesVerified = false;
+        if (!model.Busy)
+            EvaluateReadiness();
         networkSettle.Stop();
         networkSettle.Start();
     });
@@ -373,10 +356,12 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// Reads the routing adapters. Automatic refreshes (after a Windows network change) stay quiet when nothing
-    /// changed, keep the user's ticks for adapters that are still present, and disarm if the armed set changed.
+    /// changed and keep the user's selections for adapters that are still present.
     /// </summary>
     private async Task ReadRoutes(bool automatic = false)
     {
+        routesVerified = false;
+        var revision = networkRevision;
         IReadOnlyList<Adapter> candidates;
         try
         {
@@ -391,13 +376,14 @@ public partial class MainWindow : Window
         catch (Exception ex) when (automatic)
         {
             log.Record(Severity.Warn, "Network", "AutoRefreshFailed", "Network changed, but the routes could not be read yet.", error: ex);
-            Disarm("Network changed while armed and the new routes could not be verified. Refresh adapters and arm again.");
+            model.NetworkStatus = "Windows could not verify the routing adapters. Retrying shortly.";
+            networkSettle.Start();
             return;
         }
 
-        var ids = candidates.Select(a => a.Id).ToHashSet();
-        if (automatic && ids.SetEquals(model.Choices.Select(c => c.Id)))
+        if (revision != networkRevision)
             return;
+        routesVerified = true;
 
         var ticked = model.Choices.Where(c => c.Selected).Select(c => c.Id).ToHashSet();
         model.Choices.Clear();
@@ -420,23 +406,7 @@ public partial class MainWindow : Window
         };
         log.Record(candidates.Count == 0 ? Severity.Warn : Severity.Info, "Network", "AdapterSummary", model.NetworkStatus);
 
-        if (model.Armed && !ids.SetEquals(armedAdapters))
-            Disarm("Routing adapters changed while armed. Review them and arm again.");
-        else if (!automatic)
-            Show(Status.Ready, candidates.Count == 0
-                ? "Connect to a network; adapters refresh automatically."
-                : "Review the adapters before arming.");
         UpdateSetup(collapseIfReady: false);
-    }
-
-    private void Disarm(string reason)
-    {
-        if (!model.Armed)
-            return;
-        model.Armed = false;
-        SyncRawKeyboard();
-        log.Record(Severity.Warn, "UI", "AutoDisarmed", reason);
-        Show(Status.AttentionRequired, reason);
     }
 
     private void AdapterTicked(object sender, RoutedEventArgs args)
@@ -445,6 +415,7 @@ public partial class MainWindow : Window
             log.Record(Severity.Info, "UI", "AdapterSelection", $"Adapter selection changed to {checkbox.IsChecked == true}.",
                 $"{item.Label} ({item.Id:B})");
         UpdateSetup(collapseIfReady: false);
+        EvaluateReadiness();
     }
 
     // ---------- GTA5.exe ----------
@@ -520,6 +491,7 @@ public partial class MainWindow : Window
             return;
         SaveGame(install.Path);
         UpdateSetup(collapseIfReady: false);
+        EvaluateReadiness();
     }
 
     private async void FindGame(object sender, RoutedEventArgs args) => await Run(DetectGame);
@@ -531,7 +503,7 @@ public partial class MainWindow : Window
             return;
         if (!string.Equals(Path.GetFileName(dialog.FileName), "GTA5.exe", StringComparison.OrdinalIgnoreCase))
         {
-            Show(Status.AttentionRequired, "Select a file named GTA5.exe.");
+            Show(model.State, "Select a file named GTA5.exe.");
             return;
         }
         if (!SaveGame(Path.GetFullPath(dialog.FileName)))
@@ -540,6 +512,7 @@ public partial class MainWindow : Window
             ?? new GameInstall(settings.GamePath, "selected manually");
         SetInstalls(model.Installs.Contains(install) ? model.Installs.ToList() : model.Installs.Prepend(install).ToList(), install);
         UpdateSetup(collapseIfReady: false);
+        EvaluateReadiness();
     }
 
     private async Task CheckGame()
@@ -576,6 +549,8 @@ public partial class MainWindow : Window
                 lastGameStatus = model.GameStatus;
                 log.Record(Severity.Info, "Game", "Status", model.GameStatus);
             }
+            if (!model.Busy)
+                EvaluateReadiness();
             model.Refresh();
         }
     }
@@ -612,37 +587,91 @@ public partial class MainWindow : Window
             Shift = Shift.IsChecked == true,
             Key = Keys.SelectedItem as string ?? ""
         };
-        try
+        var result = HotkeyUpdate.Apply(settings, next, Register, candidate => local!.Save(candidate));
+        if (result.Saved)
         {
-            if (!Register(next))
-                throw new InvalidOperationException("Choose a key and at least one modifier. Windows may reserve the shortcut or another app may be using it.");
-            local!.Save(next);
             settings = next;
-            log.Record(Severity.Info, "Settings", "HotkeySaved", "Hotkey settings saved.");
-            Show(Status.Ready, "Hotkey registered and saved.");
+            log.Record(Severity.Info, "Hotkey", "HotkeyReRegistered", "The new hotkey and Raw Input configuration were applied.");
         }
-        catch (Exception ex)
+        else
         {
-            try { Register(settings); }
-            catch (Exception rollback) { ShowError("HotkeyRollbackFailed", "The previous hotkey could not be restored.", rollback); }
-            ShowError("HotkeySaveFailed", "Could not save the selected hotkey. Check for shortcut conflicts.", ex);
+            log.Record(Severity.Error, "Hotkey", "HotkeySaveFailed",
+                "The new hotkey could not be saved.", error: result.Error);
+            if (result.RollbackError is not null)
+                log.Record(Severity.Error, "Hotkey", "HotkeyRollbackFailed",
+                    "The previous hotkey could not be restored.", error: result.RollbackError);
+            model.Operation = result.Registered
+                ? "The new shortcut could not be applied. Your previous shortcut is still active."
+                : "No shortcut could be registered. Choose another combination in Setup.";
+            Ctrl.IsChecked = settings.Ctrl;
+            Alt.IsChecked = settings.Alt;
+            Shift.IsChecked = settings.Shift;
+            Keys.SelectedItem = settings.Key;
         }
+        registered = result.Registered;
         UpdateSetup(collapseIfReady: false);
+        EvaluateReadiness(result.Saved ? null : model.Operation);
     }
 
-    private bool Register(Settings candidate)
+    private void Register(Settings candidate)
     {
         registered = false;
-        try { registered = hotkey!.Apply(candidate); }
+        try
+        {
+            if (!hotkey!.Apply(candidate))
+                throw new InvalidOperationException("Choose a supported key and at least one modifier.");
+            // Validate both registrations before saving. Keep the listener only in eligible states.
+            rawKeyboard!.Start(candidate);
+            registered = true;
+        }
         finally
         {
             model.Hotkey = registered
-                ? "Active: " + (candidate.Ctrl ? "Ctrl+" : "") + (candidate.Alt ? "Alt+" : "") +
+                ? "Hotkey: " + (candidate.Ctrl ? "Ctrl+" : "") + (candidate.Alt ? "Alt+" : "") +
                     (candidate.Shift ? "Shift+" : "") + candidate.Key
-                : "No hotkey registered";
+                : "Hotkey: not registered";
             model.Refresh();
         }
-        return registered;
+    }
+
+    private bool GameConfigured() => File.Exists(settings.GamePath) &&
+        string.Equals(Path.GetFileName(settings.GamePath), "GTA5.exe", StringComparison.OrdinalIgnoreCase);
+
+    private void EvaluateReadiness(string? detail = null)
+    {
+        if (model.Busy)
+            return;
+        var readiness = Readiness.Evaluate(model.Recovery, model.Available, model.HotkeyTesting, registered,
+            GameConfigured(), routesVerified, model.Choices.Count > 0 && model.Choices.All(c => c.Selected));
+        if (model.State != readiness.Status || readinessReason != readiness.Message)
+        {
+            readinessReason = readiness.Message;
+            log.Record(Severity.Info, "UI", readiness.Status == Status.Ready ? "AutoReadyEnabled" : "AutoReadyUnavailable", readiness.Message);
+            var preserveRecovery = model.State == Status.RecoveryRequired && readiness.Status == Status.RecoveryRequired;
+            if (!preserveRecovery)
+                Show(readiness.Status, detail ?? readiness.Message);
+        }
+        else if (detail is not null)
+            Show(readiness.Status, detail);
+        try { SyncRawKeyboard(); }
+        catch (Exception ex)
+        {
+            registered = false;
+            model.Hotkey = "Hotkey: not registered";
+            log.Record(Severity.Error, "Hotkey", "RawInputUnavailable",
+                "The fullscreen hotkey fallback could not start.", error: ex);
+            Show(Status.NotReady, "The fullscreen hotkey fallback could not start. Save your shortcut again in Setup.");
+        }
+
+        if (model.State == Status.Ready && recoveryReadyId is { } transactionId)
+        {
+            var previous = log.Operation;
+            log.Operation = transactionId;
+            log.Record(Severity.Info, "UI", "ReadyRestored", "CMM Guard is ready for the next operation.");
+            log.Operation = previous;
+            recoveryReadyId = null;
+            Show(Status.Ready, "Network Restored. CMM Guard is ready for the next operation.");
+        }
     }
 
     /// <summary>Summarises the setup and opens it whenever something still needs the user.</summary>
@@ -689,10 +718,14 @@ public partial class MainWindow : Window
         var previousOperation = log.Operation;
         log.Operation = Guid.NewGuid();
         model.Busy = true;
+        if (model.State == Status.Ready)
+            Show(Status.NotReady, "Checking the current configuration.");
         model.Refresh();
         var reminder = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
         reminder.Tick += (_, _) =>
         {
+            if (model.State == Status.RecoveryCountdown)
+                return;
             model.Detail = "Still waiting for Windows. Keep this window open or see Windows recovery instructions.";
             log.Record(Severity.Warn, "UI", "StillWaiting", model.Detail);
             model.Refresh();
@@ -702,10 +735,27 @@ public partial class MainWindow : Window
         catch (Exception ex) { ShowError("OperationFailed", "Operation stopped. Review Event Log for the failing stage.", ex); }
         finally
         {
-            log.Operation = previousOperation;
             reminder.Stop();
             model.Busy = false;
-            model.Refresh();
+            var notice = model.OperationNotice;
+            var detail = notice switch
+            {
+                Notice.NetworkRestored when !model.Recovery =>
+                    "Network Restored. Checking readiness for the next operation.",
+                Notice.GameMissing => "GTA5.exe is not running. No action was taken.",
+                _ when model.State == Status.Error => model.Detail,
+                _ => null
+            };
+            EvaluateReadiness(detail);
+            if (!model.Recovery)
+                model.OperationNotice = Notice.None;
+            UpdateSetup(collapseIfReady: false);
+            log.Operation = previousOperation;
+            if (closeAfterPause)
+            {
+                closeAfterPause = false;
+                _ = Dispatcher.BeginInvoke(Close);
+            }
         }
     }
 
@@ -714,9 +764,18 @@ public partial class MainWindow : Window
         if (report.Stage is { } stage)
             UpdateStep(stage, report.State, report.Message);
 
-        if (operationName.Length > 0 && report.Status is Status.Offline or Status.Ready or Status.AttentionRequired)
+        if (report.RemainingSeconds is { } seconds)
+            model.RemainingSeconds = seconds;
+        if (report.Notice != Notice.None)
+            model.OperationNotice = report.Notice;
+        if (report.TransactionId is { } id && report.Notice == Notice.NetworkRestored)
+            recoveryReadyId = id;
+        if (report.Status is Status.RecoveryCountdown or Status.RecoveryRequired)
+            model.Recovery = true;
+
+        if (operationName.Length > 0 && report.Status is Status.RecoveryCountdown or Status.NotReady or Status.RecoveryRequired or Status.Error)
         {
-            var failed = report.Status == Status.AttentionRequired;
+            var failed = report.Status is Status.RecoveryRequired or Status.Error;
             model.Operation = $"{operationName} — {(failed ? "stopped, attention required" : "completed")}";
             if (failed)
             {
@@ -740,7 +799,6 @@ public partial class MainWindow : Window
                 model.Steps.Add(new StepRow(s, name, "·", "waiting", "#6B7280"));
             operationName = template == RestoreSteps ? "Enable Network" : "Disconnect";
             model.Operation = $"{operationName} — in progress, started {DateTime.Now:HH:mm:ss}";
-            Tabs.SelectedIndex = 0;
         }
 
         var index = model.Steps.ToList().FindIndex(r => r.Stage == stage);
@@ -760,14 +818,10 @@ public partial class MainWindow : Window
 
     private void Show(Status status, string message)
     {
-        log.Record(status == Status.AttentionRequired ? Severity.Warn : Severity.Debug, "UI", status.ToString(),
-            $"Application status changed to {status}.", message);
-        model.Status = status switch
-        {
-            Status.ClosingGta => "Closing GTA",
-            Status.AttentionRequired => "Attention Required",
-            _ => status.ToString()
-        };
+        if (model.State != status)
+            log.Record(status is Status.RecoveryRequired or Status.Error ? Severity.Warn : Severity.Debug,
+                "UI", status.ToString(), $"Application status changed to {status}.", message);
+        model.State = status;
         model.Detail = message;
         model.Refresh();
     }
@@ -775,7 +829,7 @@ public partial class MainWindow : Window
     private void ShowError(string step, string message, Exception error)
     {
         log.Record(Severity.Error, "App", step, message, error: error);
-        Show(Status.AttentionRequired, message + " " + error.Message);
+        Show(model.Recovery ? Status.RecoveryRequired : Status.Error, message + " " + error.Message);
     }
 
     private void ManualRecovery(object sender, RoutedEventArgs args) => MessageBox.Show(this,
@@ -791,14 +845,24 @@ public partial class MainWindow : Window
         if (model.Busy)
         {
             args.Cancel = true;
+            if (model.State == Status.RecoveryCountdown && guard?.PauseCountdown() == true)
+                closeAfterPause = true;
             return;
         }
 
-        if (model.Recovery && MessageBox.Show(this, "A recovery journal remains. Exit and restore later?",
-                "Network recovery pending", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        if (model.Recovery)
         {
-            args.Cancel = true;
-            return;
+            var choice = MessageBox.Show(this,
+                "Network recovery is pending. Select Yes to restore the network now, No to exit and keep the recovery journal " +
+                "(the adapters may remain disabled), or Cancel to keep CMM Guard open.",
+                "Network recovery pending", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+            if (choice != MessageBoxResult.No)
+            {
+                args.Cancel = true;
+                if (choice == MessageBoxResult.Yes)
+                    _ = Dispatcher.BeginInvoke((Action)(() => _ = RestoreNetwork()));
+                return;
+            }
         }
         log.Record(Severity.Info, "App", "Shutdown", "CMM Guard is exiting.");
         log.Added -= AppendEvent;
