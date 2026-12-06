@@ -128,6 +128,16 @@ public sealed class AutomaticRecoveryTests
     }
 
     [Fact]
+    public async Task GameExitDuringPreflightLeavesNetworkAndJournalUntouched()
+    {
+        var f = new Fixture { ExitOnRouteRead = true };
+        await f.Trigger();
+        Assert.Empty(f.Events);
+        Assert.False(f.HasJournal);
+        Assert.Equal(Notice.GameMissing, f.Reports.Last().Notice);
+    }
+
+    [Fact]
     public async Task IndependentExitStartsCountdownWithoutTermination()
     {
         var f = new Fixture { ExitOnDisable = true };
@@ -209,6 +219,7 @@ public sealed class AutomaticRecoveryTests
         public Guard Guard { get; }
         public bool Exited { get; set; }
         public bool ExitOnDisable { get; init; }
+        public bool ExitOnRouteRead { get; init; }
         public bool UncertainAfterDisable { get; init; }
         public bool FailRestore { get; set; }
         public bool HasJournal => pending is not null;
@@ -235,7 +246,12 @@ public sealed class AutomaticRecoveryTests
         }
         public void Dispose() { }
 
-        public NetworkSnapshot Snapshot() => new([Read(id)], [new(1, "0.0.0.0/0")]);
+        public NetworkSnapshot Snapshot()
+        {
+            if (ExitOnRouteRead)
+                Exited = true;
+            return new([Read(id)], [new(1, "0.0.0.0/0")]);
+        }
         public Adapter Read(Guid adapter) => new(adapter, 1, "Ethernet", enabled);
         public void SetEnabled(Guid adapter, bool value)
         {

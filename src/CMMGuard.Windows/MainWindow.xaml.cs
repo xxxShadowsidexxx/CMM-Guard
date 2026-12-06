@@ -385,7 +385,7 @@ public partial class MainWindow : Window
             return;
         routesVerified = true;
 
-        var ticked = model.Choices.Where(c => c.Selected).Select(c => c.Id).ToHashSet();
+        var previousChoices = model.Choices.ToDictionary(c => c.Id, c => c.Selected);
         model.Choices.Clear();
         if (automatic)
             log.Record(Severity.Info, "Network", "AutoRefresh", "Windows reported a network change; routing adapters updated.");
@@ -393,7 +393,7 @@ public partial class MainWindow : Window
         {
             model.Choices.Add(new(adapter.Id, $"{adapter.Name} · interface {adapter.Index}")
             {
-                Selected = candidates.Count == 1 || ticked.Contains(adapter.Id)
+                Selected = previousChoices.TryGetValue(adapter.Id, out var selected) ? selected : candidates.Count == 1
             });
             log.Record(Severity.Info, "Network", "AdapterCandidate", $"Routing adapter: {adapter.Name} · interface {adapter.Index}.",
                 adapter.Id.ToString("B"));
@@ -401,11 +401,13 @@ public partial class MainWindow : Window
         model.NetworkStatus = candidates.Count switch
         {
             0 => "Windows has no enabled default or split-default route adapters.",
-            1 => "One routing adapter, selected automatically: " + candidates[0].Name + ".",
+            1 => "One routing adapter: " + candidates[0].Name + ".",
             _ => "Several routing adapters. Tick each one in Setup to proceed."
         };
         log.Record(candidates.Count == 0 ? Severity.Warn : Severity.Info, "Network", "AdapterSummary", model.NetworkStatus);
 
+        if (candidates.Count == 0)
+            networkSettle.Start();
         UpdateSetup(collapseIfReady: false);
     }
 
@@ -847,6 +849,8 @@ public partial class MainWindow : Window
             args.Cancel = true;
             if (model.State == Status.RecoveryCountdown && guard?.PauseCountdown() == true)
                 closeAfterPause = true;
+            else
+                Show(model.State, "Wait for the current operation before closing CMM Guard.");
             return;
         }
 

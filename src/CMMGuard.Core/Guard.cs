@@ -38,10 +38,7 @@ public sealed class Guard(INetwork network, IGame game, IJournal store, Action<R
         using var target = game.Find(imagePath);
         if (target is null)
         {
-            const string missing = "GTA5.exe is not running. No action was taken.";
-            Trace("TriggerIgnored", missing);
-            Finish(Stage.Routes, StageState.Skipped, Status.NotReady, missing);
-            report(new(Status.NotReady, missing, Notice: Notice.GameMissing));
+            IgnoreMissingGame();
             return;
         }
 
@@ -53,6 +50,12 @@ public sealed class Guard(INetwork network, IGame game, IJournal store, Action<R
             throw new InvalidOperationException("Review and select every current Internet route adapter before using the hotkey.");
         Done(Stage.Routes, Status.Disconnecting, $"{candidates.Count} routing adapter(s) match your review: " +
             string.Join(", ", candidates.Select(a => $"{a.Name} (interface {a.Index})")) + ".");
+
+        if (target.Observe() == GameState.Exited)
+        {
+            IgnoreMissingGame();
+            return;
+        }
 
         Begin(Stage.Journal, Status.Disconnecting, "Saving the recovery journal before changing any adapter.");
         var journal = new Journal(log?.Operation ?? Guid.NewGuid(), DateTimeOffset.UtcNow,
@@ -132,7 +135,9 @@ public sealed class Guard(INetwork network, IGame game, IJournal store, Action<R
             {
                 if (target.Observe() == GameState.Exited)
                 {
-                    Trace("GameExitedIndependently", "GTA5.exe exited independently of the current termination attempt.");
+                    Trace(attempted ? "GameExitObserved" : "GameExitedIndependently", attempted
+                        ? "Windows confirmed GTA5.exe exited between termination attempts."
+                        : "GTA5.exe exited without a termination request from CMM Guard.");
                     exited = true;
                     break;
                 }
@@ -150,7 +155,7 @@ public sealed class Guard(INetwork network, IGame game, IJournal store, Action<R
                 if (target.Observe() == GameState.Exited)
                 {
                     if (requestFailed)
-                        Trace("GameExitedIndependently", "The game exited despite the failed termination request.");
+                        Trace("GameExitObserved", "Windows confirmed exit after the termination attempt reported an error.");
                     exited = true;
                     break;
                 }
@@ -172,8 +177,7 @@ public sealed class Guard(INetwork network, IGame game, IJournal store, Action<R
         }
         catch (Exception error)
         {
-            Trace("GameTerminationUncertain", "The exit of GTA5.exe could not be verified.", error: error);
-            RequireGameRecovery(Notice.GameExitUncertain);
+            RequireGameRecovery(Notice.GameExitUncertain, error);
         }
     }, "Disconnect");
 
@@ -193,13 +197,21 @@ public sealed class Guard(INetwork network, IGame game, IJournal store, Action<R
         }
     }
 
-    private void RequireGameRecovery(Notice notice)
+    private void IgnoreMissingGame()
+    {
+        const string message = "GTA5.exe is not running. No action was taken.";
+        Trace("TriggerIgnored", message);
+        Finish(Stage.Routes, StageState.Skipped, Status.NotReady, message);
+        report(new(Status.NotReady, message, Notice: Notice.GameMissing));
+    }
+
+    private void RequireGameRecovery(Notice notice, Exception? error = null)
     {
         var running = notice == Notice.GameStillRunning;
         var message = running
             ? "The game could not be closed. Your network remains disconnected to avoid interrupting the intended save procedure."
             : "Unable to verify that GTA5.exe has closed. Automatic network recovery has been paused. Check the game and click Enable Network when you are ready to reconnect.";
-        Trace(running ? "GameTerminationFailed" : "GameTerminationUncertain", message, severity: Severity.Warn);
+        Trace(running ? "GameTerminationFailed" : "GameTerminationUncertain", message, error: error, severity: Severity.Warn);
         Finish(Stage.Game, StageState.Failed, Status.RecoveryRequired, message);
         report(new(Status.RecoveryRequired, message, Notice: notice));
         Trace("RecoveryRequired", "Automatic restoration is blocked. Enable Network is available.", severity: Severity.Warn);
